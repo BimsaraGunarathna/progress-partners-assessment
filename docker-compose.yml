@@ -7,9 +7,21 @@
 # Why an emulator at all: see the README. Short version — a take-home should not require
 # a reviewer to have an AWS account, and it should not put a spend on anyone's card.
 
+# Pinned by digest, like every other image in this repository. `:latest` on the one
+# component the whole reproduction claim rests on would mean "reproducible against
+# whatever floci published this morning" — and the README's central argument is that a
+# reviewer can re-run these results, not merely a similar set of them.
+#
+# The two things this container gets that nothing else here does — the Docker socket, and
+# root — are worth stating rather than burying. It needs the socket because
+# `aws_eks_cluster` starts a real k3s container and ECR starts a registry; a container
+# with the host socket is effectively host root, so this belongs on a development machine
+# and nowhere near a shared runner. That is a property of local AWS emulators generally,
+# not of floci specifically.
+
 services:
   floci:
-    image: floci/floci:latest
+    image: floci/floci@sha256:eab36252ea43a4a73928423f0372219052c5c6f87207f6c4754db14b91d6ed30
     container_name: pp-floci
     ports:
       # Override when 4566 is already taken:  FLOCI_HOST_PORT=4577 docker compose up -d

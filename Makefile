@@ -97,24 +97,70 @@ fmt: ## Check formatting of Go and Terraform
 
 .PHONY: validate
 validate: ## terraform validate every root module, no credentials needed
+	# TF_DATA_DIR into a scratch directory so this never reuses a .terraform left behind
+	# by an earlier `apply`. Without it, `init -backend=false` still finds the previously
+	# initialised S3 backend and prints a wall of NoSuchBucket errors before succeeding —
+	# alarming, unrelated to the validation, and invisible in CI, which always runs on a
+	# fresh checkout. A local gate that looks broken is a local gate nobody runs.
 	@for d in terraform/bootstrap terraform/envs/*; do \
 		echo "==> $$d"; \
-		terraform -chdir=$$d init -backend=false -input=false >/dev/null; \
-		terraform -chdir=$$d validate; \
+		tmp=$$(mktemp -d); \
+		TF_DATA_DIR=$$tmp terraform -chdir=$$d init -backend=false -input=false >/dev/null || exit 1; \
+		TF_DATA_DIR=$$tmp terraform -chdir=$$d validate || exit 1; \
+		rm -rf $$tmp; \
 	done
+
+# Digests, matching the workflows exactly. A local gate running a different version of the
+# scanner from the one in CI is a gate that disagrees with CI, which is worse than not
+# having it — the failure shows up only after the push.
+HADOLINT := hadolint/hadolint@sha256:30a8fd2e785ab6176eed53f74769e04f125afb2f74a6c52aef7d463583b6d45e
+TRIVY    := aquasec/trivy@sha256:7cced7cae583819fc7806d4cbc0dbbc7cad18b99f7d3e235192e6da8c091045c
+PROMTOOL := prom/prometheus@sha256:6559acbd5d770b15bb3c954629ce190ac3cbbdb2b7f1c30f0385c4e05104e218
+GITLEAKS := zricethezav/gitleaks@sha256:2bcceac45179b3a91bff11a824d0fb952585b429e54fc928728b1d4d5c3e5176 # v8.24.0
 
 .PHONY: scan
 scan: image ## Run the same security gates CI runs
-	docker run --rm -i hadolint/hadolint:v2.12.0 hadolint - < app/Dockerfile
-	docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.73.0 \
+	docker run --rm -i $(HADOLINT) hadolint - < app/Dockerfile
+	docker run --rm -v /var/run/docker.sock:/var/run/docker.sock $(TRIVY) \
 		image --quiet --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 $(IMAGE):$(VERSION)
-	docker run --rm -v "$(PWD)":/w aquasec/trivy:0.73.0 \
+	docker run --rm -v "$(PWD)":/w $(TRIVY) \
 		config --quiet --severity HIGH,CRITICAL --exit-code 1 /w/terraform
-	docker run --rm -v "$(PWD)":/w aquasec/trivy:0.73.0 \
+	docker run --rm -v "$(PWD)":/w $(TRIVY) \
 		config --quiet --severity HIGH,CRITICAL --exit-code 1 /w/k8s
 
+.PHONY: rules
+rules: ## Check and unit-test the Prometheus alert rules
+	docker run --rm --entrypoint /bin/promtool -v "$(PWD)/k8s/observability/rules":/r -w /r \
+		$(PROMTOOL) check rules slo.rules.yml
+	docker run --rm --entrypoint /bin/promtool -v "$(PWD)/k8s/observability/rules":/r -w /r \
+		$(PROMTOOL) test rules slo.rules.test.yml
+	./scripts/check-runbooks.sh
+
+.PHONY: manifests
+manifests: ## Render every kustomization, so a broken overlay fails here and not in CI
+	kubectl kustomize k8s/base >/dev/null
+	kubectl kustomize k8s/observability >/dev/null
+	@echo "manifests render"
+
+.PHONY: tidy
+tidy: ## Fail if go.mod/go.sum are not tidy — the same check CI runs
+	cd app && go mod verify && go mod tidy && git diff --exit-code go.mod go.sum
+
+.PHONY: secrets
+secrets: ## Scan the full history for secrets, as CI does
+	# --log-opts=--all so this covers every commit, not the working tree. A secret that
+	# was committed and then removed is still in the history and still compromised.
+	docker run --rm -v "$(PWD)":/repo $(GITLEAKS) detect --source=/repo --redact -v --log-opts=--all
+
 .PHONY: verify
-verify: fmt validate test scan ## Everything CI checks, offline
+# Deliberately the full CI set rather than a convenient subset. An earlier version of this
+# target ran fmt/validate/test/scan and the README still called it "every gate CI runs",
+# which meant a green `make verify` and a red pipeline were entirely compatible.
+#
+# Still not literally everything: the SBOM and SARIF upload steps need GitHub, and the
+# apply/deploy jobs need an account. Those are named in the README rather than implied to
+# be covered here.
+verify: fmt validate tidy test rules manifests secrets scan ## Every offline gate CI runs
 
 # --- lifecycle --------------------------------------------------------------------
 
