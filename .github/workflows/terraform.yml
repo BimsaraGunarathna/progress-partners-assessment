@@ -59,7 +59,7 @@ jobs:
           done
 
       - name: Static analysis
-        uses: docker://aquasec/trivy:0.73.0
+        uses: docker://aquasec/trivy@sha256:7cced7cae583819fc7806d4cbc0dbbc7cad18b99f7d3e235192e6da8c091045c # 0.73.0
         with:
           args: config --severity HIGH,CRITICAL --exit-code 1 /github/workspace/terraform
 
@@ -102,8 +102,10 @@ jobs:
       - name: Upload the plan
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          # The apply job consumes this exact binary plan file. Re-planning at apply time
-          # would apply something a human never reviewed — the whole point of the gate.
+          # Retained as the reviewed artefact for the pull request. Note what this is
+          # NOT: it is not the file the apply jobs below consume. See the long comment
+          # on apply-dev — a binary plan cannot cross from a PR run to a push run, and
+          # an earlier version of this file claimed it did.
           name: tfplan-${{ matrix.environment }}
           path: terraform/envs/${{ matrix.environment }}/tfplan
           retention-days: 5
@@ -127,12 +129,27 @@ jobs:
               body,
             });
 
-  apply-dev:
-    name: Apply dev
+  # Dev and staging: plan and apply in one job, applying the binary plan file that job
+  # just produced.
+  #
+  # `terraform apply tfplan` rather than `apply -auto-approve` is the whole point. The
+  # bare form re-plans against whatever the state says at that instant and applies the
+  # result unseen; the plan file form applies exactly the changes that were computed and
+  # printed above it, and Terraform refuses the apply outright if the state has moved on
+  # since ("Saved plan is stale"). A concurrent change by anyone else fails the job
+  # instead of being silently absorbed into it.
+  apply-progressive:
+    name: Apply ${{ matrix.environment }}
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
     runs-on: ubuntu-latest
     needs: [validate]
-    environment: dev # no required reviewers — dev applies on merge
+    strategy:
+      # Sequential, not parallel: staging must not start until dev has succeeded. A
+      # change that breaks dev should never reach the environment prod is promoted from.
+      max-parallel: 1
+      matrix:
+        environment: [dev, staging]
+    environment: ${{ matrix.environment }} # no required reviewers below prod
     permissions:
       contents: read
       id-token: write
@@ -141,27 +158,69 @@ jobs:
 
       - uses: aws-actions/configure-aws-credentials@61815dcd50bd041e203e49132bacad1fd04d2708 # v5
         with:
-          role-to-assume: ${{ secrets.AWS_APPLY_ROLE_ARN_DEV }}
+          role-to-assume: ${{ secrets[format('AWS_APPLY_ROLE_ARN_{0}', matrix.environment)] }}
           aws-region: ${{ env.AWS_REGION }}
 
       - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3
         with:
           terraform_version: ${{ env.TF_VERSION }}
 
-      - name: Apply
-        working-directory: terraform/envs/dev
+      - name: Plan then apply that plan
+        working-directory: terraform/envs/${{ matrix.environment }}
         run: |
           terraform init -input=false
-          terraform apply -input=false -auto-approve
+          terraform plan -input=false -no-color -out=tfplan
+          terraform apply -input=false tfplan
+
+  # Prod is split in two, because the approval has to be attached to a plan rather than
+  # to a commit. A reviewer who approves before the plan exists is approving a diff they
+  # have not seen — which is the failure mode the gate is meant to prevent.
+  plan-prod:
+    name: Plan prod
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    needs: [apply-progressive] # prod never runs before dev and staging have succeeded
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - uses: aws-actions/configure-aws-credentials@61815dcd50bd041e203e49132bacad1fd04d2708 # v5
+        with:
+          # The read-only plan role, not the apply role. This job runs unattended and
+          # before any human has looked at anything, so it must not be able to change
+          # production even in principle.
+          role-to-assume: ${{ secrets.AWS_PLAN_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+
+      - name: Plan
+        working-directory: terraform/envs/prod
+        run: |
+          terraform init -input=false
+          terraform plan -input=false -no-color -out=tfplan | tee "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the plan for the approver
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: tfplan-prod-approved
+          path: terraform/envs/prod/tfplan
+          retention-days: 5
 
   apply-prod:
     name: Apply prod
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
     runs-on: ubuntu-latest
-    needs: [apply-dev] # prod never runs before dev has succeeded
+    needs: [plan-prod]
     # A GitHub environment with required reviewers. This is the manual approval gate:
     # the job pauses here until a human approves, and the approval is recorded against
-    # the commit — which is also the SOC 2 change-management evidence.
+    # the commit — which is also the SOC 2 change-management evidence. Because plan-prod
+    # has already run and written its plan to the step summary, the approver has the
+    # actual diff in front of them.
     environment: prod
     permissions:
       contents: read
@@ -178,8 +237,16 @@ jobs:
         with:
           terraform_version: ${{ env.TF_VERSION }}
 
-      - name: Apply
+      - name: Download the approved plan
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: tfplan-prod-approved
+          path: terraform/envs/prod
+
+      # No re-plan. This applies the exact bytes the approver saw, and fails if the
+      # state has changed since the plan was taken.
+      - name: Apply the approved plan
         working-directory: terraform/envs/prod
         run: |
           terraform init -input=false
-          terraform apply -input=false -auto-approve
+          terraform apply -input=false tfplan

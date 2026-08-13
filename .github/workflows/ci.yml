@@ -60,9 +60,11 @@ jobs:
 
       - name: Test with race detector
         working-directory: app
-        # -race matters here specifically: the drain flag is read by request handlers
-        # while the signal handler writes it. That is exactly the kind of bug that
-        # survives review and shows up as a rare production panic.
+        # -race is cheap insurance rather than a fix for a known hazard here: the drain
+        # flag is an atomic.Bool, so that particular read/write is safe by construction
+        # and the detector has nothing to find in it. It stays because the failure it
+        # catches is the one that survives review and shows up as a rare production
+        # panic, and because the next handler someone adds may not use an atomic.
         run: go test -race -coverprofile=coverage.out ./...
 
       - name: Verify dependencies are tidy and unmodified
@@ -99,7 +101,7 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Lint Dockerfile
-        uses: docker://hadolint/hadolint:v2.12.0
+        uses: docker://hadolint/hadolint@sha256:30a8fd2e785ab6176eed53f74769e04f125afb2f74a6c52aef7d463583b6d45e # v2.12.0
         with:
           args: hadolint app/Dockerfile
 
@@ -166,15 +168,43 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Render and validate against the Kubernetes schema
+        env:
+          # Pinned by content hash, for the same reason the actions above are pinned by
+          # digest: a release asset can be replaced under a tag that has already been
+          # reviewed. Downloading a binary and executing it unverified in a job that
+          # holds a repository token is the weakest link a pipeline usually has.
+          KUBECONFORM_SHA256: 95f14e87aa28c09d5941f11bd024c1d02fdc0303ccaa23f61cef67bc92619d73
         run: |
           curl -sSLo kubeconform.tar.gz \
             https://github.com/yannh/kubeconform/releases/download/v0.6.7/kubeconform-linux-amd64.tar.gz
+          echo "${KUBECONFORM_SHA256}  kubeconform.tar.gz" | sha256sum -c -
           tar xzf kubeconform.tar.gz kubeconform
+          # Both overlays, not just base. The observability stack was originally left out
+          # of this step, and that is exactly where the two alert-rule bugs got in.
           kubectl kustomize k8s/base | ./kubeconform -strict -summary -
+          kubectl kustomize k8s/observability | ./kubeconform -strict -summary -
+
+      # The gate that would have caught both alerting bugs found in review: `promtool`
+      # parses every expression and the unit tests assert what each alert does on a given
+      # series. `health=ok` in the Prometheus UI does not mean a rule can ever fire —
+      # a rule over a metric that does not exist is `ok` and silent forever.
+      - name: Check and unit-test alert rules
+        run: |
+          docker run --rm -v "$PWD:/w" -w /w \
+            prom/prometheus@sha256:6559acbd5d770b15bb3c954629ce190ac3cbbdb2b7f1c30f0385c4e05104e218 \
+            sh -c '
+              /bin/promtool check rules /w/k8s/observability/rules/slo.rules.yml &&
+              /bin/promtool test rules /w/k8s/observability/rules/slo.rules.test.yml
+            '
+
+      # ADR-0006 states every alert carries a runbook_url. This is the check that makes
+      # that a property of the repository rather than a claim in a document.
+      - name: Every alert must carry a runbook_url that resolves
+        run: ./scripts/check-runbooks.sh
 
       # Policy checks the schema cannot express: no :latest tags, no running as root,
       # resource requests present. Catches the regressions that are syntactically valid.
       - name: Policy scan manifests
-        uses: docker://aquasec/trivy:0.73.0
+        uses: docker://aquasec/trivy@sha256:7cced7cae583819fc7806d4cbc0dbbc7cad18b99f7d3e235192e6da8c091045c # 0.73.0
         with:
           args: config --severity HIGH,CRITICAL --exit-code 1 /github/workspace/k8s

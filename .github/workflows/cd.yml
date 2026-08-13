@@ -4,6 +4,13 @@
 # built and scanned on main, referenced by **digest**. It is never rebuilt for prod. A
 # rebuild can pick up a different base layer or a different dependency resolution, which
 # means the thing tested is not the thing shipped.
+#
+# Getting that property right is fiddlier than it looks, and the first version of this
+# file did not have it. It built the image twice — once with `load: true` to scan, then
+# again with `push: true, provenance: true, sbom: true` to publish. Different exporters
+# produce different manifests, so the digest that was scanned was not the digest that was
+# signed and deployed, while the comment above claimed they were identical. There is one
+# build below, and everything downstream refers to its digest.
 
 name: CD
 
@@ -32,7 +39,7 @@ env:
 
 jobs:
   build:
-    name: Build, scan, push
+    name: Build, push, scan
     if: inputs.rollback_digest == ''
     runs-on: ubuntu-latest
     permissions:
@@ -40,7 +47,6 @@ jobs:
       id-token: write # OIDC to AWS, and keyless signing below
     outputs:
       digest: ${{ steps.push.outputs.digest }}
-      registry: ${{ steps.login.outputs.registry }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
@@ -55,27 +61,8 @@ jobs:
 
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
 
-      # Built and scanned BEFORE it is pushed. Pushing first and scanning after means a
-      # vulnerable image is briefly available to pull, and something always pulls it.
-      - name: Build
-        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
-        with:
-          context: app
-          load: true
-          push: false
-          tags: scan-target:${{ github.sha }}
-          build-args: VERSION=${{ github.sha }}
-          cache-from: type=gha
-
-      - name: Scan before push
-        uses: aquasecurity/trivy-action@2736533278103862a861f4a35ebac3e97854d956 # master
-        with:
-          image-ref: scan-target:${{ github.sha }}
-          exit-code: "1"
-          severity: HIGH,CRITICAL
-          ignore-unfixed: true
-
-      - name: Push
+      # One build. One digest. Everything below refers to it.
+      - name: Build and push
         id: push
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
@@ -88,12 +75,36 @@ jobs:
           provenance: true # SLSA build provenance attached to the image
           sbom: true
 
+      # Scanning after the push rather than before is a deliberate trade, and it is the
+      # cost of the build-once property above:
+      #
+      #   scan before push  → nothing vulnerable ever reaches the registry, but the
+      #                       artefact scanned is a different build to the one shipped
+      #   scan after push   → a vulnerable image exists in a PRIVATE registry for the
+      #                       duration of this job, but the bytes scanned are provably
+      #                       the bytes deployed
+      #
+      # The second is worth more. The registry is private, immutable-tagged, and the only
+      # consumer is the deploy job below, which does not run if this step fails. "Briefly
+      # pullable by an identity that already has push rights" is a much smaller hole than
+      # "the scan result does not describe the running image".
+      - name: Scan the pushed image by digest
+        uses: aquasecurity/trivy-action@2736533278103862a861f4a35ebac3e97854d956 # master
+        with:
+          image-ref: ${{ steps.login.outputs.registry }}/${{ env.ECR_REPOSITORY }}@${{ steps.push.outputs.digest }}
+          exit-code: "1"
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+
       - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
 
       # Keyless signing: the signing identity is this workflow's OIDC token, recorded in
       # the public Rekor transparency log. There is no signing key to store, rotate or
       # leak. Verification answers "was this image built by this workflow from this
       # repository?" — which is the question a supply-chain attack makes urgent.
+      #
+      # Signed after the scan, so a signature is a statement that the image passed the
+      # gate, not merely that this workflow produced it.
       - name: Sign the image
         run: |
           cosign sign --yes \
@@ -101,7 +112,18 @@ jobs:
 
   deploy-dev:
     name: Deploy dev
-    runs-on: ubuntu-latest
+    # Every environment's Kubernetes API endpoint is private (endpoint_public_access =
+    # false, see terraform/envs/*/main.tf). A GitHub-hosted runner is on the public
+    # internet and cannot reach it — `aws eks update-kubeconfig` succeeds and the first
+    # `kubectl` call then times out. This job therefore requires a runner inside the VPC.
+    #
+    # This is the one place where two good decisions collide: a private API endpoint is
+    # right, and a hosted runner is right, and together they do not work. The three ways
+    # out are a self-hosted runner in a private subnet (chosen here — no inbound path,
+    # the runner polls out through NAT), CodeBuild in the VPC triggered by the workflow,
+    # or an SSM port-forward through a bastion. **No such runner exists**; this label is
+    # the shape of the answer, not a running system. See README.md, known weaknesses.
+    runs-on: [self-hosted, linux, x64, vpc-eu-west-1]
     needs: [build]
     if: always() && (needs.build.result == 'success' || inputs.rollback_digest != '')
     environment:
@@ -118,11 +140,21 @@ jobs:
           role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN_DEV }}
           aws-region: ${{ env.AWS_REGION }}
 
+      # Resolved here rather than passed from `build`. On a rollback the build job is
+      # skipped, and a skipped job's outputs are empty strings — so taking the registry
+      # from `needs.build.outputs` produced `checkout-api=/pp/checkout-api@sha256:...`
+      # and a deploy that could not possibly work, on the exact path that only runs
+      # during an incident.
+      - name: Log in to ECR
+        id: login
+        uses: aws-actions/amazon-ecr-login@d539f0932e70871a027e9d5a9d8fc38589180a64 # v2
+
       - name: Deploy by digest
         env:
           DIGEST: ${{ inputs.rollback_digest || needs.build.outputs.digest }}
-          REGISTRY: ${{ needs.build.outputs.registry }}
+          REGISTRY: ${{ steps.login.outputs.registry }}
         run: |
+          test -n "$DIGEST" || { echo "::error::No image digest to deploy"; exit 1; }
           aws eks update-kubeconfig --name pp-dev --region "$AWS_REGION"
           # Digest, never a tag. A tag can be repointed at other content between the
           # scan and the pull; a digest is the content.
@@ -133,11 +165,38 @@ jobs:
           # the pipeline reports neither success nor failure.
           kubectl -n checkout rollout status deployment/checkout-api --timeout=5m
 
+      # Verifies what the readiness probe cannot: that the Service actually routes to the
+      # new pods. A broken selector leaves every pod ready and the Service dead.
+      #
+      # The securityContext is not boilerplate. The `checkout` namespace enforces the
+      # `restricted` Pod Security Standard, and a bare `kubectl run` sets none of these —
+      # admission rejects the pod and the deploy fails on its own hardening. The label
+      # matches the narrow NetworkPolicy exception in k8s/base/networkpolicy.yaml, which
+      # is the other control that would otherwise deny this.
       - name: Smoke test
         run: |
-          kubectl -n checkout run smoke-$GITHUB_RUN_ID --rm -i --restart=Never \
-            --image=curlimages/curl:8.11.1 -- \
-            curl -fsS -m 10 http://checkout-api.checkout.svc.cluster.local/readyz
+          kubectl -n checkout run "smoke-${GITHUB_RUN_ID}" --rm -i --restart=Never \
+            --image=curlimages/curl:8.11.1 \
+            --labels="checkout.pp/role=smoke-test" \
+            --overrides='{
+              "spec": {
+                "securityContext": {
+                  "runAsNonRoot": true,
+                  "runAsUser": 65532,
+                  "seccompProfile": {"type": "RuntimeDefault"}
+                },
+                "containers": [{
+                  "name": "smoke",
+                  "image": "curlimages/curl:8.11.1",
+                  "command": ["curl","-fsS","-m","10","http://checkout-api.checkout.svc.cluster.local/readyz"],
+                  "securityContext": {
+                    "allowPrivilegeEscalation": false,
+                    "readOnlyRootFilesystem": true,
+                    "capabilities": {"drop": ["ALL"]}
+                  }
+                }]
+              }
+            }'
 
       - name: Roll back on failure
         if: failure()
@@ -151,8 +210,14 @@ jobs:
 
   deploy-prod:
     name: Deploy prod
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, x64, vpc-eu-west-1]
     needs: [build, deploy-dev]
+    # `always()` matters on the rollback path specifically. Without it, a rollback skips
+    # `build`, a skipped dependency skips this job too, and the rollback reaches dev and
+    # stops — leaving production on the broken version it was invoked to escape.
+    if: |
+      always() && needs.deploy-dev.result == 'success'
+      && (needs.build.result == 'success' || inputs.rollback_digest != '')
     # Manual approval. The same digest that is now running in dev, promoted — not a new
     # build, not a re-scan, the identical artefact.
     environment:
@@ -169,15 +234,24 @@ jobs:
           role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN_PROD }}
           aws-region: ${{ env.AWS_REGION }}
 
+      - name: Log in to ECR
+        id: login
+        uses: aws-actions/amazon-ecr-login@d539f0932e70871a027e9d5a9d8fc38589180a64 # v2
+
       - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
 
       # Verify the signature at the point of deployment, not only at build. This is what
       # catches an image that was substituted in the registry after it was built.
+      #
+      # It also gates the rollback input: a digest typed by hand into workflow_dispatch is
+      # untrusted until this passes, so an operator cannot paste an arbitrary image into
+      # production during an incident, which is when people paste things.
       - name: Verify signature before deploying
         env:
           DIGEST: ${{ inputs.rollback_digest || needs.build.outputs.digest }}
-          REGISTRY: ${{ needs.build.outputs.registry }}
+          REGISTRY: ${{ steps.login.outputs.registry }}
         run: |
+          test -n "$DIGEST" || { echo "::error::No image digest to deploy"; exit 1; }
           cosign verify \
             --certificate-identity-regexp "^https://github.com/${GITHUB_REPOSITORY}/" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com \
@@ -186,7 +260,7 @@ jobs:
       - name: Deploy by digest
         env:
           DIGEST: ${{ inputs.rollback_digest || needs.build.outputs.digest }}
-          REGISTRY: ${{ needs.build.outputs.registry }}
+          REGISTRY: ${{ steps.login.outputs.registry }}
         run: |
           aws eks update-kubeconfig --name pp-prod --region "$AWS_REGION"
           kubectl -n checkout set image deployment/checkout-api \
