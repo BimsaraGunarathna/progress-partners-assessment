@@ -1,0 +1,30 @@
+# Terraform
+.terraform/
+.terraform.lock.hcl
+*.tfstate
+*.tfstate.*
+*.tfplan
+crash.log
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+.terraformrc
+terraform.rc
+
+# Never commit variable files — they carry account IDs, CIDRs, secrets
+*.tfvars
+*.tfvars.json
+!example.tfvars
+
+# Credentials / local env
+.env
+.env.*
+.envrc
+.direnv/
+*.pem
+*.key
+
+# OS cruft
+.DS_Store
+Thumbs.db
