@@ -121,8 +121,14 @@ GITLEAKS := zricethezav/gitleaks@sha256:2bcceac45179b3a91bff11a824d0fb952585b429
 .PHONY: scan
 scan: image ## Run the same security gates CI runs
 	docker run --rm -i $(HADOLINT) hadolint - < app/Dockerfile
-	docker run --rm -v /var/run/docker.sock:/var/run/docker.sock $(TRIVY) \
-		image --quiet --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 $(IMAGE):$(VERSION)
+	# --db-repository pins the vulnerability database to ghcr.io. Trivy's default first
+	# choice is mirror.gcr.io, which was returning 404 on the DB layer while this was
+	# written — a scanner that cannot fetch its database exits non-zero and looks exactly
+	# like a finding. The named volume keeps the DB between runs so a repeat `make verify`
+	# does not re-download ~500MB, and does not fail when the registry has a bad day.
+	docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v pp-trivy-cache:/root/.cache/trivy $(TRIVY) \
+		image --quiet --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 \
+		--db-repository ghcr.io/aquasecurity/trivy-db:2 $(IMAGE):$(VERSION)
 	docker run --rm -v "$(PWD)":/w $(TRIVY) \
 		config --quiet --severity HIGH,CRITICAL --exit-code 1 /w/terraform
 	docker run --rm -v "$(PWD)":/w $(TRIVY) \
