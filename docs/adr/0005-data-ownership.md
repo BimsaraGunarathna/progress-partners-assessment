@@ -110,5 +110,5 @@ already asking a lot of them. Complexity should be paid where it buys something.
 
 **Dump-and-load migration during a maintenance window instead of CDC.** Simpler, and honest
 about downtime. Rejected because a consumer subscription business sells continuously across
-160+ countries — there is no 3am. It also has a single rollback point, which is the risk
+160+ countries ([A8](../architecture.md#1-assumptions) — my assumption, not stated in the brief) — there is no 3am. It also has a single rollback point, which is the risk
 profile ADR-0001 exists to avoid.

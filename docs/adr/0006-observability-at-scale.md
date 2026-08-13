@@ -40,8 +40,17 @@ ended. A slow burn is a real problem and it is a *working hours* problem — enc
 distinction is most of what "actionable" means.
 
 **Every alert carries a `runbook_url` annotation, and CI fails if it does not.** An alert
-whose runbook does not exist is an alert that trains people to ignore alerts. See
-[`docs/runbooks/`](../runbooks/).
+whose runbook does not exist is an alert that trains people to ignore alerts. Enforced by
+[`scripts/check-runbooks.sh`](../../scripts/check-runbooks.sh), which fails on an alert
+with no `runbook_url` and on a `runbook_url` pointing at a file that is not in the tree.
+See [`docs/runbooks/`](../runbooks/).
+
+**Alert expressions are unit-tested, not eyeballed.** `promtool test rules` runs in CI
+against [`slo.rules.test.yml`](../../k8s/observability/rules/slo.rules.test.yml). This is
+not ceremony: `health=ok` in the Prometheus UI means an expression parses, not that it can
+ever produce a result, so an alert over a metric that does not exist — or one whose
+aggregation returns an empty vector in the exact failure it was written for — reports
+healthy and stays silent forever. Both bugs occurred here and both are now tests.
 
 ### The four non-obvious SLIs that page
 
@@ -60,22 +69,30 @@ pages at a projected-full-in-4-hours rate rather than at a percentage. "CPU > 80
 incident; it is a capacity conversation, and paging on it is the classic way to teach a
 team that pages are noise.
 
-### Cardinality budget, enforced
+### Cardinality budget
 
 **Banned as metric labels:** `user_id`, `session_id`, `request_id`, `email`, raw URL path,
 full error message. These go on **traces and exemplars**, where high cardinality is the
 point, not on metrics, where it is fatal.
 
 - Route labels are the **matched route template** (`/users/:id`), never the raw path.
-- **Budget: 10,000 active series per service.** Exceeding it fails the PR, via a check
-  against a metrics linter in CI.
+- **Budget: 10,000 active series per service.** Not enforced in this repository — there is
+  no metrics linter in CI, and it would not be worth much if there were: active series
+  are a property of a *running* service under real traffic, not of the source, so the
+  check that matters queries Prometheus after deployment rather than the diff before it.
+  The mechanism is a scheduled job against
+  `count by (job) ({__name__=~".+"})`, alerting when a service crosses its budget and
+  attributing the growth to the deploy that caused it. What the application does enforce
+  today is the input side: `routeLabel()` in `app/main.go` maps any unrecognised path to
+  `other`, so an unbounded URL space cannot become unbounded series, and there is a test
+  for it.
 - An exemplar links a latency histogram bucket to a specific trace, so "which request was
   slow?" is answered by clicking through — without ever putting a request ID in a label.
 
 The arithmetic behind the budget: 40 services at 10,000 series is 400,000 series, roughly
 3 GB of Prometheus memory and ~2.3 billion samples/day at a 15-second scrape. One unbounded
-label multiplies that by the size of the unbounded set, which is why this is a hard gate and
-not a guideline.
+label multiplies that by the size of the unbounded set, which is why the *banned label list* is a hard
+review rule rather than a guideline, even though the numeric budget is not automated.
 
 ### Traces and logs
 
@@ -97,8 +114,11 @@ not a guideline.
 - **A 99.9% availability SLO permits 43 minutes of downtime a month**, and the team must be
   genuinely willing to spend it. An error budget nobody is allowed to consume is a 100% SLO
   with extra ceremony.
-- **The cardinality budget will block someone's PR** during an incident, and it will feel
-  obstructive. The escape hatch is a trace or an exemplar, which is why they are mandatory.
+- **The cardinality budget blocks people at the worst moment** — mid-incident, when
+  someone wants one more label to find the bad tenant. It will feel obstructive and it is
+  meant to. The escape hatch is a trace or an exemplar, which is why they are mandatory.
+  Note the budget is a review standard here, not an automated gate; the honest version of
+  that is in the decision above rather than implied by this consequence.
 - **Tail-based sampling needs a stateful collector tier** that buffers spans until a trace
   completes. Real infrastructure, real cost.
 
@@ -117,7 +137,7 @@ exporter in the ecosystem speaks Prometheus. We use both, deliberately, and the 
 which goes where.
 
 **Full managed observability (Datadog, New Relic).** Genuinely better product and would
-save weeks. Rejected on unit economics for a low-ARPU consumer business: per-host and
+save weeks. Rejected on unit economics for a low-ARPU consumer business ([A8](../architecture.md#1-assumptions)): per-host and
 per-custom-metric pricing across a fleet that scales to 34+ nodes, with the cardinality
 volumes above, becomes a top-five infrastructure line item — and the pricing scales with
 exactly the thing we most want engineers to add freely. Worth re-costing at a specific

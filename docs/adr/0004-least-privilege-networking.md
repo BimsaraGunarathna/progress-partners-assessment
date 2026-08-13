@@ -20,9 +20,24 @@ team routing around us.
 | Layer | Control | Catches |
 |---|---|---|
 | 1. Subnet | 3 tiers per AZ: public (ALB only), private (pods), **data (no NAT route)** | A compromised database or cache cannot call out to the internet. Exfiltration needs a second hop |
-| 2. Instance | Security groups **referencing other security groups**, never CIDRs. **No port 22 anywhere** — SSM Session Manager for access | Lateral movement between tiers. Removes the bastion, the SSH key distribution problem, and the audit finding |
+| 2. Instance | Security groups **referencing other security groups** wherever the caller is a known workload. **No port 22 anywhere** — SSM Session Manager for access | Lateral movement between tiers. Removes the bastion, the SSH key distribution problem, and the audit finding |
 | 3. Pod | Cilium `NetworkPolicy`, **default-deny per namespace**, explicit egress allow-lists | Lateral movement *inside* the cluster, which layers 1–2 cannot see at all |
 | 4. Identity | EKS **Pod Identity** per service. No node-role permissions. No wildcards in any policy | A compromised pod gets that service's permissions, not the node's — i.e. not every service's |
+
+**Layer 2, honestly.** "Never CIDRs" is the wrong absolute and this repository's own code
+is the counterexample: the VPC endpoint security group takes a CIDR rule, because its
+callers are *every* workload in the VPC and the CIDR is the VPC's own — it cannot widen
+beyond the boundary that already contains it. A source-SG reference would have to name
+every current and future workload SG, and the day someone forgets one it fails open by
+omission. The rule that holds is narrower: prefer a source SG when the caller is a known
+workload; a CIDR is acceptable only when it is the VPC's own block.
+
+**Layer 4 is specified here and NOT implemented in this repository's Terraform.** There
+is no `aws_eks_pod_identity_association` and no per-service role; the sample application
+makes no AWS calls, so there was nothing to scope. What exists is the node role, carrying
+ECR read, SSM and the CNI policy — which means every pod on a node can use all three.
+That is exactly the state this layer exists to replace, so it is called out rather than
+implied away. See the known weaknesses in [`README.md`](../../README.md).
 
 Layer 3 is the one that is usually missing. Without NetworkPolicy, every pod in the cluster
 can reach every other pod, so the careful subnet design in layer 1 protects nothing once an

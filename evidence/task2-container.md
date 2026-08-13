@@ -86,18 +86,34 @@ container: {"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]},
 
 ## Zero-downtime rolling update — the headline result
 
-A load generator inside the cluster hit the Service continuously for 60 seconds while the
+A load generator inside the cluster hit the Service continuously for 75 seconds while the
 deployment was restarted:
 
 ```
 $ kubectl -n checkout rollout restart deployment/checkout-api
 deployment "checkout-api" successfully rolled out
 
-$ kubectl -n monitoring logs loadgen
-RESULT ok=11537 bad=0
+$ kubectl -n checkout logs loadgen
+RESULT ok=14680 bad=0
+
+$ kubectl -n checkout get pods -l app.kubernetes.io/name=checkout-api
+checkout-api-6d9cf4bffc-9s957   Running   70s
+checkout-api-6d9cf4bffc-pgmk7   Running   64s
+checkout-api-6d9cf4bffc-q5xhj   Running   67s
 ```
 
-**11,537 requests across a full rolling restart, zero failures.** That result depends on
+**14,680 requests across a full rolling restart, zero failures.** The pod ages are shown
+because a zero-failure result is only interesting if the pods were actually replaced —
+all three are younger than the run.
+
+The generator runs in the `checkout` namespace carrying `checkout.pp/role=smoke-test`,
+which means this measurement also traverses the NetworkPolicy exception the CD smoke test
+uses, and runs under the namespace's `restricted` Pod Security Standard. One test, three
+controls exercised. (An earlier run put the generator in `monitoring`; that namespace is
+now default-deny with egress granted only to Prometheus and Alertmanager, so the same
+placement would be denied today — correctly.)
+
+That result depends on
 four things agreeing with each other, and it fails if any one is wrong:
 
 1. `maxUnavailable: 0` — surge before retiring.
@@ -113,34 +129,45 @@ failures. That number was an artefact: `port-forward` pins to a single pod and d
 it, so it measured the forwarder, not the service. Recorded here because the wrong test
 looked exactly like a real defect.
 
-## NetworkPolicy — enforced, with one emulator gap
+## NetworkPolicy — enforced, and my first test of it was wrong
 
-Default-deny works. From a namespace the policy does not list:
+Every rule below was probed from a **named source namespace**, because that turns out to
+be the whole question. Target is a `checkout-api` pod on :8080.
 
-```
-$ kubectl run probe --image=curlimages/curl -n default -- curl http://checkout-api.checkout.svc.cluster.local/
-http_code=000 exit=7          # connection refused
-```
+| Source namespace | Source pod labels | Expected | Result |
+|---|---|---|---|
+| `default` | none | denied — not a listed source | **HTTP 000** |
+| `checkout` | none | denied — default-deny covers same-namespace traffic | **HTTP 000** |
+| `checkout` | `checkout.pp/role=smoke-test` | allowed — explicit policy exception | **HTTP 200** |
+| `monitoring` | `app.kubernetes.io/name=prometheus` | allowed — `namespaceSelector` rule | **HTTP 200** |
 
-With all policies removed, the same request returns `200`. So the deny path is genuinely
-enforced by this cluster.
+The harness was validated before any of this was believed: an identical probe against a
+pod in `default`, where no NetworkPolicy exists at all, returns **HTTP 200**. So a 000 is
+a policy decision and not a broken test.
 
-**However**, the `namespaceSelector`-based *allow* rules do not take effect here. Isolated
-across four tests on the same policy object:
+Two rows are worth more than the others. Same-namespace traffic being denied is the
+protection people assume they have and usually do not — `default-deny` with
+`podSelector: {}` covers pods *inside* the namespace, so a compromised sidecar cannot
+reach the application beside it. And the `monitoring` row is what makes the design work:
+Prometheus scrapes through a `namespaceSelector` rule while everything else is refused.
 
-| Ingress rule | Result |
-|---|---|
-| `namespaceSelector: monitoring` | denied (000) |
-| `namespaceSelector: monitoring`, no port restriction | denied (000) |
-| `ipBlock: 10.42.0.0/16` | **200** |
-| `{}` (allow all) | **200** |
+### Correcting an earlier claim on this page
 
-Since `ipBlock` and allow-all work on the identical policy and pod selector, the podSelector
-and policy plumbing are correct and the gap is specifically in `namespaceSelector`
-evaluation by this k3s build's policy controller.
+A previous version of this file reported that this k3s build **does not evaluate
+`namespaceSelector`**, based on four tests against the same policy in which `ipBlock` and
+allow-all returned 200 while both `namespaceSelector` variants returned 000. A
+`local-emulator` overlay existed solely to work around it.
 
-The manifest is left as written. `namespaceSelector` is standard Kubernetes and is
-supported by Cilium, which is the CNI chosen in
-[ADR-0004](../docs/adr/0004-least-privilege-networking.md). Rewriting a correct production
-manifest into `ipBlock` rules to suit an emulator limitation would trade a correct policy
-for one that hardcodes pod CIDRs — worse in every environment that matters.
+That conclusion was wrong, and the table above is the disproof. Those probes ran from the
+`default` namespace — visible in the very first command on the old version of this page —
+against a rule admitting only `monitoring`. Denying them is correct Kubernetes behaviour.
+The two rules that appeared to "work" were `ipBlock: 10.42.0.0/16` and allow-all, both of
+which admit *any* pod, including one in `default`. All four results were consistent with a
+policy engine behaving exactly as specified, and I read them as an emulator defect because
+I never recorded where the probe was running from.
+
+The overlay has been deleted; there was nothing to work around. The failure mode is worth
+more than the finding. **A negative result about someone else's software is the one that
+most needs a control**: it is hard to falsify from the outside, and it conveniently
+excuses your own configuration. Comparing two rules is not a controlled experiment if the
+client moved as well.

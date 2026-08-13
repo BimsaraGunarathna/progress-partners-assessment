@@ -109,7 +109,7 @@ numbers.
 
 **Third-party vault (HashiCorp Vault Transit) instead of KMS.** Better key portability and
 genuinely better if we go multi-cloud — which is live, given the data platform already
-spans AWS and GCP. Rejected *for now* on operational cost: Vault is a tier-0 stateful
+spans AWS and GCP ([A9](../architecture.md#1-assumptions) — my assumption, not stated in the brief). Rejected *for now* on operational cost: Vault is a tier-0 stateful
 service with its own HA, unseal and upgrade story, and KMS with CloudTrail is already
 accepted by auditors. Revisit if GCP workloads need the same key material; the field-level
 scheme in tier 2 is deliberately written against an interface so the backend can be swapped

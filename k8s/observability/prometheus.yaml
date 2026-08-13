@@ -31,60 +31,6 @@ subjects:
     name: prometheus
     namespace: monitoring
 ---
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: prometheus-config
-  namespace: monitoring
-data:
-  prometheus.yml: |
-    global:
-      scrape_interval: 15s
-      evaluation_interval: 15s
-      external_labels:
-        cluster: pp-dev
-        environment: dev
-
-    rule_files:
-      - /etc/prometheus/rules/*.yml
-
-    alerting:
-      alertmanagers:
-        - static_configs:
-            - targets: ["alertmanager.monitoring.svc.cluster.local:9093"]
-
-    scrape_configs:
-      - job_name: kubernetes-pods
-        kubernetes_sd_configs:
-          - role: pod
-        relabel_configs:
-          # Opt-in scraping. Scraping every pod by default is how a monitoring system
-          # ends up ingesting a database's 40,000 series nobody asked for.
-          - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape]
-            action: keep
-            regex: "true"
-          - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_path]
-            action: replace
-            target_label: __metrics_path__
-            regex: (.+)
-          - source_labels: [__address__, __meta_kubernetes_pod_annotation_prometheus_io_port]
-            action: replace
-            target_label: __address__
-            regex: ([^:]+)(?::\d+)?;(\d+)
-            replacement: $1:$2
-          - source_labels: [__meta_kubernetes_namespace]
-            target_label: namespace
-          - source_labels: [__meta_kubernetes_pod_name]
-            target_label: pod
-          # Note what is NOT copied here: pod UID, container ID, node name. Each would be
-          # attached to every series from every pod, and pod names already churn on every
-          # deploy. ADR-0006's cardinality budget is enforced at ingestion, not only in
-          # the application.
-
-      - job_name: prometheus
-        static_configs:
-          - targets: ["localhost:9090"]
----
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -105,16 +51,28 @@ spec:
         runAsNonRoot: true
         runAsUser: 65534
         fsGroup: 65534
+        # The monitoring namespace enforces the same `restricted` Pod Security Standard
+        # as the application namespace, so this is required for the pod to be admitted
+        # at all. It was missing while the namespace was unlabelled — which is the usual
+        # shape of this mistake: the monitoring tier ends up the least constrained thing
+        # in a cluster because nobody applies the platform's own rules to it.
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: prometheus
-          image: prom/prometheus:v3.1.0
+          image: prom/prometheus@sha256:6559acbd5d770b15bb3c954629ce190ac3cbbdb2b7f1c30f0385c4e05104e218 # v3.1.0
           args:
             - --config.file=/etc/prometheus/prometheus.yml
             - --storage.tsdb.path=/prometheus
             # 24h locally. In production this is the cost dial, and the reason the
             # cardinality budget exists — retention multiplies series count into storage.
             - --storage.tsdb.retention.time=24h
-            - --web.enable-lifecycle
+            # Note what is NOT here: --web.enable-lifecycle. It exposes an unauthenticated
+            # POST /-/reload to every pod that can reach this one, which in a default-deny
+            # cluster is a small risk and in most clusters is not. It is unnecessary here
+            # because the config and rules ConfigMaps are generated with a content hash
+            # (see kustomization.yaml), so changing a rule changes the ConfigMap name and
+            # rolls the pod. Reload-on-change without a reload endpoint.
           ports:
             - name: http
               containerPort: 9090

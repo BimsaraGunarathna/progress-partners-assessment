@@ -24,23 +24,42 @@ end up in a system nobody sized for them.
 ```
 $ curl -s localhost:9090/api/v1/rules
 
-ReplicasDegraded          health=ok
-ScrapeTargetDown          health=ok
-ErrorBudgetBurnFast       health=ok
-ErrorBudgetBurnSlow       health=ok
-LatencyObjectiveBreached  health=ok
-job:http_error_ratio:rate5m   health=ok
-job:http_error_ratio:rate30m  health=ok
-job:http_error_ratio:rate1h   health=ok
-job:http_error_ratio:rate6h   health=ok
+ReplicasDegraded          health=ok      NoScrapeTargets           health=ok
+ScrapeTargetDown          health=ok      ErrorBudgetBurnFast       health=ok
+ErrorBudgetBurnSlow       health=ok      LatencyObjectiveBreached  health=ok
+job:http_error_ratio:rate5m   health=ok  job:http_error_ratio:rate1h   health=ok
+job:http_error_ratio:rate30m  health=ok  job:http_error_ratio:rate6h   health=ok
 ```
 
-`health=ok` on every rule matters more than it looks. A rule referencing a metric that
-does not exist reports `ok` **and never fires** — it sits in the config looking like
-coverage. One rule in this set was originally written against
-`kube_pod_status_ready`, which comes from kube-state-metrics; that is not deployed here,
-so the alert could never have fired. It was rewritten over `up` rather than left in place.
-That class of bug is invisible until the incident it was meant to catch.
+**`health=ok` is worth almost nothing, and this page previously treated it as evidence.**
+A rule referencing a metric that does not exist reports `ok` and never fires. So does a
+rule whose expression returns an empty vector in the exact failure it was written for.
+Both bugs were in this file's rules, and `health=ok` was green throughout.
+
+The rules are now a real file — `k8s/observability/rules/slo.rules.yml`, rendered into a
+ConfigMap by kustomize rather than pasted into one as a YAML string — which is what makes
+them testable by tools that understand Prometheus:
+
+```
+$ promtool check rules slo.rules.yml
+  SUCCESS: 10 rules found
+
+$ promtool test rules slo.rules.test.yml
+  SUCCESS
+```
+
+Both run in CI. So does `scripts/check-runbooks.sh`, which fails on an alert with no
+`runbook_url` and on a `runbook_url` pointing at a file that is not in the tree — verified
+against a deliberately broken link before being trusted:
+
+```
+$ ./scripts/check-runbooks.sh
+OK: 6 alerts, 6 runbook_url annotations, all resolving to files in the tree.
+
+$ # with one URL pointed at a nonexistent file:
+::error::runbook_url resolves to a file that does not exist: docs/runbooks/does-not-exist.md
+EXIT: 1
+```
 
 ## Alerting design
 
@@ -51,8 +70,15 @@ Three signals, three different treatments — this is what "actionable" means in
 | `ErrorBudgetBurnFast` (14.4x) | page | pager | Budget exhausted in ~2 days |
 | `ErrorBudgetBurnSlow` (6x) | page | pager | Slower, still needs a human |
 | `LatencyObjectiveBreached` | page | pager | Returns 200s; error alerting is blind to it |
-| `ScrapeTargetDown` | page | pager | Alerting has gone blind — silence, not noise |
-| `ReplicasDegraded` | ticket | tickets | PDB floor not breached; nobody wakes up |
+| `ScrapeTargetDown` | page | pager | A target exists but cannot be scraped — alerting is blind for it |
+| `NoScrapeTargets` | page | pager | No targets exist at all — the service may be gone |
+| `ReplicasDegraded` | ticket | tickets | Headroom reduced, PDB floor intact; nobody wakes up |
+
+`ScrapeTargetDown` and `NoScrapeTargets` look redundant and are not. `up == 0` requires an
+`up` series to be zero, which needs a target that still exists. When pods are deleted or
+evicted they leave service discovery, the series stops existing, and every expression over
+it — including `up == 0` — evaluates to nothing. The second alert uses `absent()` because
+that is the only construct that fires on a series *not being there*.
 
 Burn-rate alerts require **two windows** — a long one and a short one — so a spike that
 already ended does not page ten minutes later. And `clamp_min` guards the ratio's
@@ -100,6 +126,70 @@ The whole chain, verified: **application 5xx → scrape → recording rule → b
 Every alert carries a `runbook_url` pointing at a file in
 [`docs/runbooks/`](../docs/runbooks/) that actually exists. An alert whose runbook is a
 404 trains people to ignore alerts.
+
+## The alert that could never fire, and the proof it can now
+
+`ReplicasDegraded` was written as:
+
+```promql
+count(up{job="kubernetes-pods", namespace="checkout"} == 1) < 3
+```
+
+That is silent in a total outage. When every pod is gone the selector matches nothing,
+`count()` over an empty vector returns **empty rather than 0**, the comparison has no
+operand, and the alert whose entire job is noticing missing replicas notices nothing at
+the moment all of them are missing. Prometheus reported `health=ok` the whole time.
+
+Verified against the running instance rather than reasoned about:
+
+```
+$ # a namespace with pods
+count(up{job="kubernetes-pods", namespace="checkout"} == 1)   →  3
+
+$ # a namespace with none — the total-outage case
+count(up{job="kubernetes-pods", namespace="gone"} == 1)       →  (empty)
+count(up{job="kubernetes-pods", namespace="gone"} == 1) < 3   →  (empty)
+```
+
+The fix is `or on() vector(0)` for the fallback, `absent()` for a separate page, and a
+static `namespace` label because `vector(0)` carries no labels — so without it the alert
+arrives unlabelled precisely in the outage case, and Alertmanager can neither group nor
+inhibit it.
+
+### Killing the service to prove it
+
+`kubectl scale deployment/checkout-api --replicas=0`, then left alone:
+
+```
+11:14:59  scaled to 0
+11:18:48  ReplicasDegraded  pending      NoScrapeTargets  pending
+11:22:03  NoScrapeTargets   FIRING   → alertmanager, receiver=pager
+11:35:01  ReplicasDegraded  FIRING   → alertmanager, receiver=tickets
+```
+
+```
+$ curl -s localhost:9093/api/v2/alerts/groups
+
+receiver=pager    group={'alertname': 'NoScrapeTargets',  'namespace': 'checkout'}
+receiver=tickets  group={'alertname': 'ReplicasDegraded', 'namespace': 'checkout'}
+```
+
+Three things this shows that the earlier single-alert test could not:
+
+1. **A total outage now pages.** Before the fix this scenario produced zero alerts.
+2. **Both alerts carry `namespace`.** The Alertmanager config groups on
+   `[alertname, namespace]` and inhibits on `equal: [namespace]`; the recording rules used
+   a bare `sum()`, which drops every label, so the routing logic was matching on a label
+   no alert had. It had never been exercised because only one alert had ever been fired.
+3. **Severity routing splits them.** The page and the ticket land in different receivers
+   in the same incident — which is the actual claim being made about the alert design, and
+   it takes two alerts of different severities to demonstrate.
+
+The timings are also honest about latency: ~5 minutes of scrape staleness before the
+series is considered gone, then each alert's `for` window on top. `NoScrapeTargets` pages
+at ~7 minutes; `ReplicasDegraded` tickets at ~20. That is a deliberate trade against
+flapping, not an accident, and it is the sort of number worth knowing before an incident
+rather than during one.
 
 ## What is deliberately not here
 

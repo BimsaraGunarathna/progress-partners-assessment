@@ -1,0 +1,144 @@
+# promtool unit tests for slo.rules.yml.
+#
+# These exist because `health=ok` in the Prometheus UI is not evidence that an alert
+# works. A rule whose expression can never produce a result is `ok` and silent forever —
+# which is indistinguishable from "nothing is wrong" right up until the incident it was
+# written for. Every alert here is tested for the case it is supposed to catch AND for a
+# case it must stay quiet on.
+#
+# Run: promtool test rules slo.rules.test.yml
+
+rule_files:
+  - slo.rules.yml
+
+evaluation_interval: 1m
+
+tests:
+  # ---------------------------------------------------------------------------
+  # The case that matters most: every replica is gone. Not unready — gone, which
+  # is what an OOM loop, an evicted node or a bad deploy actually looks like.
+  # ---------------------------------------------------------------------------
+  - interval: 1m
+    name: total outage pages someone
+    input_series:
+      # Three pods up, then all three disappear from service discovery at t=5m.
+      # `_` is promtool's notation for "no sample at this step" — the series stops
+      # existing, exactly as it does when the pods are deleted.
+      - series: 'up{job="kubernetes-pods", namespace="checkout", pod="checkout-api-a"}'
+        values: "1 1 1 1 1 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _"
+      - series: 'up{job="kubernetes-pods", namespace="checkout", pod="checkout-api-b"}'
+        values: "1 1 1 1 1 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _"
+      - series: 'up{job="kubernetes-pods", namespace="checkout", pod="checkout-api-c"}'
+        values: "1 1 1 1 1 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _"
+    alert_rule_test:
+      # Healthy: nothing fires.
+      - eval_time: 4m
+        alertname: ReplicasDegraded
+        exp_alerts: []
+      # The series stops at t=4m. Prometheus keeps returning the last sample for 5m
+      # before treating it as stale, so the condition only becomes true around t=9m,
+      # and `for: 15m` then delays firing to roughly t=24m. Evaluated at 30m, safely
+      # past both. That staleness window is real alerting latency, not a test artefact.
+      - eval_time: 30m
+        alertname: ReplicasDegraded
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              namespace: checkout
+            exp_annotations:
+              summary: "Fewer than 3 checkout-api replicas are up"
+              runbook_url: "https://github.com/BimsaraGunarathna/progress-partners-assessment/blob/main/docs/runbooks/pods-not-ready.md"
+      # And the total-absence case must page, not just ticket. Losing one replica is
+      # a ticket; losing the service is an outage, and the two need different urgency.
+      # absent() propagates the selector's equality matchers as labels, which is why
+      # `job` appears here without being declared on the rule.
+      - eval_time: 21m
+        alertname: NoScrapeTargets
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              namespace: checkout
+              job: kubernetes-pods
+            exp_annotations:
+              summary: "No checkout-api scrape targets exist at all — the service may be entirely gone"
+              runbook_url: "https://github.com/BimsaraGunarathna/progress-partners-assessment/blob/main/docs/runbooks/scrape-target-down.md"
+
+  # ---------------------------------------------------------------------------
+  # Partial degradation: one replica lost. A ticket, not a page — the PDB floor is
+  # intact and users are unaffected, so nobody should be woken up.
+  # ---------------------------------------------------------------------------
+  - interval: 1m
+    name: one replica lost is a ticket and never a page
+    input_series:
+      - series: 'up{job="kubernetes-pods", namespace="checkout", pod="checkout-api-a"}'
+        values: "1x25"
+      - series: 'up{job="kubernetes-pods", namespace="checkout", pod="checkout-api-b"}'
+        values: "1x25"
+      - series: 'up{job="kubernetes-pods", namespace="checkout", pod="checkout-api-c"}'
+        values: "1 1 1 1 1 0x20"
+    alert_rule_test:
+      - eval_time: 21m
+        alertname: ReplicasDegraded
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              namespace: checkout
+            exp_annotations:
+              summary: "Fewer than 3 checkout-api replicas are up"
+              runbook_url: "https://github.com/BimsaraGunarathna/progress-partners-assessment/blob/main/docs/runbooks/pods-not-ready.md"
+      # The target still exists, so this is not the total-absence case.
+      - eval_time: 21m
+        alertname: NoScrapeTargets
+        exp_alerts: []
+      # up == 0 on a target that exists IS a scrape failure, and that pages.
+      - eval_time: 21m
+        alertname: ScrapeTargetDown
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              namespace: checkout
+              job: kubernetes-pods
+              pod: checkout-api-c
+            exp_annotations:
+              summary: "Prometheus cannot scrape checkout/checkout-api-c — alerting is blind for it"
+              runbook_url: "https://github.com/BimsaraGunarathna/progress-partners-assessment/blob/main/docs/runbooks/scrape-target-down.md"
+
+  # ---------------------------------------------------------------------------
+  # Burn rate. The alert must carry `namespace`, because the Alertmanager inhibit
+  # rule matches `equal: [namespace]` — an inhibit rule on a label the alert does
+  # not carry silently never inhibits.
+  # ---------------------------------------------------------------------------
+  - interval: 1m
+    name: sustained errors burn the budget and the alert is namespaced
+    input_series:
+      # 100% of requests are 5xx: 1 request/sec, all failing.
+      - series: 'http_requests_total{status="5xx", namespace="checkout", route="/api/checkout"}'
+        values: "0+60x90"
+      - series: 'http_requests_total{status="2xx", namespace="checkout", route="/api/checkout"}'
+        values: "0+0x90"
+    alert_rule_test:
+      - eval_time: 70m
+        alertname: ErrorBudgetBurnFast
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              namespace: checkout
+            exp_annotations:
+              summary: "Error budget burning at 14.4x — 2 days to exhaustion"
+              description: "1h error ratio 100% against a 0.1% budget."
+              runbook_url: "https://github.com/BimsaraGunarathna/progress-partners-assessment/blob/main/docs/runbooks/error-budget-burn.md"
+
+  # ---------------------------------------------------------------------------
+  # The quiet-service case clamp_min exists for. Zero traffic must not page.
+  # ---------------------------------------------------------------------------
+  - interval: 1m
+    name: a service with no traffic does not page
+    input_series:
+      - series: 'http_requests_total{status="5xx", namespace="checkout", route="/api/checkout"}'
+        values: "0+0x90"
+      - series: 'http_requests_total{status="2xx", namespace="checkout", route="/api/checkout"}'
+        values: "0+0x90"
+    alert_rule_test:
+      - eval_time: 70m
+        alertname: ErrorBudgetBurnFast
+        exp_alerts: []

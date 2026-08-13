@@ -8,7 +8,7 @@ The brief as issued is in [`ASSESSMENT.md`](ASSESSMENT.md).
 
 ```bash
 make all       # emulator → state backend → dev environment → app → monitoring
-make verify    # every gate CI runs, offline, no cloud account
+make verify    # every offline CI gate: fmt validate tidy test rules manifests secrets scan
 make destroy   # tear it all down
 ```
 
@@ -42,9 +42,19 @@ Where the emulator diverges from AWS, it is documented rather than hidden:
 |---|---|---|
 | `Describe*` omits tags and `flow_log.iam_role_arn` | A second `plan` on applied dev is not clean | [task1](evidence/task1-infrastructure.md#where-the-emulator-diverges-from-aws--an-honest-note) |
 | `AssociateEncryptionConfig` unimplemented | Encryption config only settable at cluster create | [task1](evidence/task1-infrastructure.md) |
-| k3s does not evaluate NetworkPolicy `namespaceSelector` | Base policy blocks Prometheus locally; overlay works around it | [task2](evidence/task2-container.md#networkpolicy--enforced-with-one-emulator-gap) |
+| EKS managed addon API unimplemented | `dev` sets `addon_versions = {}`; staging and prod pin all three | [`envs/dev/main.tf`](terraform/envs/dev/main.tf) |
 
-**With a real account I would change nothing in the code** — I would apply `dev`, capture
+That last row is the **only** place the emulator reaches into the configuration, and it is
+one variable in one environment rather than a branch in the modules.
+
+A fourth row used to sit here claiming that this k3s build does not evaluate NetworkPolicy
+`namespaceSelector`, with an overlay to work around it. **That was my mistake, not the
+emulator's** — the probe ran from the wrong namespace, so a correct denial was read as a
+broken feature. Re-tested with the source namespace recorded, every rule behaves as
+written; the overlay is deleted. The corrected matrix is in
+[task2](evidence/task2-container.md#networkpolicy--enforced-and-my-first-test-of-it-was-wrong).
+
+**With a real account I would change one line** — `addon_versions` in dev — apply, capture
 the same evidence, and destroy it. The gap is in what has been *proven*, not in what has
 been *written*.
 
@@ -55,9 +65,9 @@ been *written*.
 | Task | Where | Evidence |
 |---|---|---|
 | 1 — Multi-environment infrastructure | [`terraform/`](terraform/) | [dev applied, 53 resources; state locking proven enforced](evidence/task1-infrastructure.md) |
-| 2 — Containerization | [`app/`](app/), [`k8s/`](k8s/) | [20.8MB distroless image; 11,537 requests through a rolling restart, zero failures](evidence/task2-container.md) |
-| 3 — CI/CD | [`.github/workflows/`](.github/workflows/) | OIDC, SHA-pinned actions, scan gates, signed images |
-| 4 — Observability | [`k8s/observability/`](k8s/observability/), [`docs/runbooks/`](docs/runbooks/) | [an alert forced to fire, followed to the pager](evidence/task4-observability.md) |
+| 2 — Containerization | [`app/`](app/), [`k8s/`](k8s/) | [20.8MB distroless image; 14,680 requests through a rolling restart, zero failures](evidence/task2-container.md) |
+| 3 — CI/CD | [`.github/workflows/`](.github/workflows/) | [OIDC, immutable pins verified upstream, scan gates, signed images](evidence/task3-pipeline.md) |
+| 4 — Observability | [`k8s/observability/`](k8s/observability/), [`docs/runbooks/`](docs/runbooks/) | [the service killed outright; both alerts fired and split across receivers](evidence/task4-observability.md) |
 | 5 — Architecture & ADRs | [`docs/adr/`](docs/adr/), [`docs/architecture.md`](docs/architecture.md) | Six ADRs with capacity arithmetic |
 
 ---
@@ -153,13 +163,16 @@ the traffic it protects.** Nine endpoints per environment is the right answer at
 | No static AWS keys anywhere — OIDC, short-lived | `.github/workflows/` |
 | Separate read-only *plan* and write *apply* roles | `terraform.yml` |
 | `permissions: {}` by default, granted per job | all workflows |
-| Every action pinned to a commit SHA, not a tag | all workflows |
-| Image scan gate before push, SBOM, cosign keyless signing | `ci.yml`, `cd.yml` |
+| Every `uses:` pinned immutably — commit SHA for actions, digest for container actions | all workflows |
+| Downloaded binaries checksum-verified before execution | `ci.yml` (kubeconform) |
+| One build, one digest — the image scanned is the image signed and deployed | `cd.yml` |
+| SBOM and SLSA provenance attached; cosign keyless signing after the scan passes | `ci.yml`, `cd.yml` |
 | Signature verified again immediately before the prod deploy | `cd.yml` |
 | Deploys reference an image **digest**, never a tag | `cd.yml` |
-| Prod apply and deploy behind a required human approval | GitHub environments |
+| Prod **plan** approved by a human, then applied unchanged | `terraform.yml` |
 | No port 22 anywhere; SSM Session Manager instead | `modules/network`, `modules/cluster` |
-| Data-tier subnets have **no route to the internet** | `modules/network/main.tf` |
+| Data-tier subnets have **no route to the internet**, and the S3 endpoint on that route table is policy-scoped to this account | `modules/network` |
+| Interface endpoints restricted to this account's principals | `modules/network/endpoints.tf` |
 | State bucket: versioned, SSE-KMS, `prevent_destroy`, public access blocked | `terraform/bootstrap` |
 | Kubernetes secrets encrypted in etcd with a customer-managed key | `modules/cluster` |
 | Non-root, read-only rootfs, all capabilities dropped, seccomp | `k8s/base/deployment.yaml` |
@@ -180,23 +193,65 @@ The honest list. Everything here is a real gap, not a rhetorical one.
 
 1. **Nothing ran on real AWS.** Covered at the top. The strongest single improvement would
    be applying `dev` to a real account for an hour.
-2. **Only `dev` was applied.** `staging` and `prod` are plan-validated (53 and 65
+2. **The CD deploy jobs have no runner that can reach the cluster.** Every environment's
+   Kubernetes API endpoint is private, and a GitHub-hosted runner is on the public
+   internet, so `kubectl` from a hosted runner cannot work. The jobs are labelled for a
+   self-hosted runner in a private subnet and **no such runner is provisioned** — not in
+   Terraform, not anywhere. The alternatives are CodeBuild in the VPC or an SSM tunnel.
+   This is the largest single gap in the pipeline, and it comes from two individually
+   correct decisions that were never checked against each other.
+3. **No EKS Pod Identity.** ADR-0004 layer 4 specifies a role per service; what exists is
+   the node role carrying ECR read, SSM and the CNI policy, which every pod on the node
+   can use. The sample app makes no AWS calls, so there was nothing to scope — but the
+   control the ADR describes is not implemented.
+4. **No `aws_eks_access_entry` resources.** `authentication_mode = "API"` is set, which is
+   the prerequisite, but with `bootstrap_cluster_creator_admin_permissions = true` and no
+   entries, cluster-admin belongs to whoever ran the first apply and is not visible in any
+   diff.
+5. **No ingress controller.** `k8s/base/ingress.yaml` describes the path from the internet
+   to the Service, but ingress-nginx, cert-manager and external-dns are cluster platform
+   components installed outside this repository and not installed locally. The Ingress is
+   schema-validated and unexercised.
+6. **Only `dev` was applied.** `staging` and `prod` are plan-validated (53 and 65
    resources) and have never been stood up.
-3. **A second `plan` on applied dev is not clean** — an emulator fidelity gap in returned
+7. **A second `plan` on applied dev is not clean** — an emulator fidelity gap in returned
    tags and `flow_log.iam_role_arn`, diagnosed and documented in
    [task1](evidence/task1-infrastructure.md).
-4. **No logs pipeline.** Fluent Bit → CloudWatch is designed, not built. First thing I
+8. **No logs pipeline.** Fluent Bit → CloudWatch is designed, not built. First thing I
    would add back.
-5. **No traces.** OpenTelemetry with tail-based sampling is specified in ADR-0006 and not
+9. **No traces.** OpenTelemetry with tail-based sampling is specified in ADR-0006 and not
    implemented; it needs a stateful collector tier.
-6. **No Grafana and no kube-state-metrics**, so there are no dashboards and node/pod-level
-   alerting is thinner than it should be. In production this is `kube-prometheus-stack`.
-7. **The HPA cannot scale in the local cluster** — no metrics-server, so it reports
-   `cpu: <unknown>`. The manifest is correct; the local environment cannot exercise it.
-8. **Single-region.** Multi-region is not addressed anywhere, including in the ADRs.
-9. **The sample application is mine.** The assessment's app was not attached; Ayham Black
-   confirmed on 13 Aug 2026 that any relevant application is acceptable. It is deliberately
-   trivial — the graded surface is the container, not the business logic.
+10. **No Grafana and no kube-state-metrics**, so there are no dashboards, and `up` has to
+    stand in for pod readiness — which cannot distinguish "not ready" from "not scraped".
+    In production this is `kube-prometheus-stack`.
+11. **Prometheus `external_labels` are hardcoded to dev** (`cluster: pp-dev`), with no
+    per-environment overlay. Deployed as-is to prod, every alert would be labelled dev.
+12. **Single-region.** Multi-region is not addressed anywhere, including in the ADRs.
+13. **The sample application is mine.** The assessment's app was not attached; Ayham Black
+    confirmed on 13 Aug 2026 that any relevant application is acceptable. It is
+    deliberately trivial — the graded surface is the container, not the business logic.
+
+## What broke when I ran it
+
+Everything above is a gap I chose to leave. These are defects the repository actually had,
+found by executing claims rather than re-reading them, and they are listed because the
+pattern is more useful than any individual fix:
+
+| Defect | How it hid |
+|---|---|
+| The SHA-pinning proof in `evidence/` could not fail — `grep -v` treats `{40}` literally, and a `grep -v docker://` excluded the only two unpinned lines | It printed "(empty)" next to a command that emits 38 lines |
+| `ReplicasDegraded` could never fire during a total outage — `count()` over an empty vector returns empty, not 0 | Prometheus reports `health=ok` for a rule that can never produce a result |
+| Alertmanager's `equal: [namespace]` inhibit rule and `group_by` matched a label no alert carried, because the recording rules used a bare `sum()` | Only one alert was ever fired in testing, so grouping was never exercised |
+| `cd.yml` built the image twice with different exporters, so the digest scanned was not the digest deployed | The comment at the top of the file asserted they were bit-for-bit identical |
+| The prod apply re-planned instead of applying the reviewed plan; the uploaded artifact was never downloaded | The comment on the upload step described the gate as if it existed |
+| Rollback skipped `deploy-prod` entirely and built a malformed image reference | Only reachable during an incident |
+| The smoke test would have been rejected by the namespace's own Pod Security Standard, then denied by its own NetworkPolicy | Never ran — no cluster in CI |
+| I concluded k3s ignores `namespaceSelector` from probes that ran in the wrong namespace | A negative result about someone else's software is hard to falsify and conveniently excuses your own config |
+
+The common shape: **a check that cannot fail reads exactly like a check that passes.** The
+fix in each case was a test that fails first — `promtool test rules` and
+`scripts/check-runbooks.sh` now run in CI, and `make verify` runs the full offline gate set
+rather than the subset it previously ran while claiming otherwise.
 
 ---
 
@@ -209,9 +264,11 @@ The honest list. Everything here is a real gap, not a rhetorical one.
 │   ├── modules/              network · cluster · ecr
 │   └── envs/{dev,staging,prod}
 ├── k8s/
-│   ├── base/                 deployment, service, HPA, PDB, NetworkPolicy
-│   ├── observability/        Prometheus, Alertmanager, alert rules
-│   └── overlays/local-emulator/   works around one emulator limitation
+│   ├── base/                 deployment, service, ingress, HPA, PDB, NetworkPolicy
+│   └── observability/        Prometheus, Alertmanager
+│       ├── config/           prometheus.yml — a real file, not a YAML string
+│       └── rules/            alert rules + promtool unit tests
+├── scripts/                  check-runbooks.sh — a CI gate, not a helper
 ├── .github/workflows/        ci · terraform · cd
 ├── docs/
 │   ├── architecture.md       assumptions and capacity arithmetic

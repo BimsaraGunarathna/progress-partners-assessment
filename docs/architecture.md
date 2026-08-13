@@ -23,6 +23,12 @@ down rather than burying them.
 | A5 | Read/write split | 80 / 20 | Typical for a subscription product: profile and entitlement reads dominate |
 | A6 | Cache hit ratio | 90% | Achievable for entitlement/profile lookups with short TTLs. Sensitivity is in §4 |
 | A7 | Compliance scope | GDPR + SOC 2; card data stays with the PSP (PCI SAQ-A) | If card data is ever handled directly, scope jumps to SAQ-D and [ADR-0003](adr/0003-pii-encryption.md) changes materially |
+| A8 | Business shape | Consumer subscription, 160+ countries, low ARPU | **Not given in the brief — my assumption**, from the 10,000 rps design point paired with a PII-heavy, cost-sensitive framing. It is load-bearing: high-ARPU B2B at the same rps would justify per-record KMS calls that [ADR-0003](adr/0003-pii-encryption.md) rejects on cost |
+| A9 | Existing platform | Data platform already spans AWS and GCP | **Not given — my assumption.** It is the only reason self-hosted Vault stays on the table in [ADR-0003](adr/0003-pii-encryption.md); single-cloud makes KMS the obvious answer and shortens that ADR considerably |
+
+A8 and A9 are marked because the brief does not state them. Every other row is either given
+or derived. If either is wrong, the ADR that depends on it should be re-read rather than
+trusted — which is the point of listing them here instead of asserting them mid-argument.
 
 ## 2. Compute
 

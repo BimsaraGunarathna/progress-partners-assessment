@@ -56,9 +56,26 @@ plan-validated:
 | staging | plan: 53 to add | 2 | 1 | SPOT `t4g.large` |
 | prod | plan: **65 to add** | 3 | **3** | ON_DEMAND `m7g.large`/`xlarge` |
 
-The 12-resource gap between staging and prod is the third AZ: one extra subnet per tier,
-an extra route table, an extra NAT gateway and EIP, and the interface endpoints gaining a
-third ENI. That gap is the cost/availability trade-off made visible.
+The 12-resource gap between staging and prod is the third AZ, plus prod's NAT-per-AZ:
+
+| Resource | Δ | Why |
+|---|---|---|
+| Subnets | +3 | one per tier in the third AZ |
+| Private route table | +1 | one per AZ, so each AZ's NAT is independent |
+| Route (`0.0.0.0/0` → NAT) | +1 | the route inside that table |
+| Route table associations | +3 | third AZ's public, private and data subnets |
+| NAT gateways | +2 | staging runs 1 shared; prod runs one per AZ |
+| Elastic IPs | +2 | one per NAT gateway |
+| | **+12** | |
+
+Worth checking rather than eyeballing, because the obvious explanation is wrong: interface
+VPC endpoints do **not** contribute. `aws_vpc_endpoint.interface` is one resource per
+service regardless of how many subnets it spans — the third ENI appears inside an existing
+resource, not as a new one. An earlier version of this page attributed part of the gap to
+exactly that and did not add up to 12.
+
+That gap is the cost/availability trade-off made visible: two extra NAT gateways is
+~$66/month, and it buys the property that losing one AZ does not take egress with it.
 
 ## Data tier has no route to the internet
 
