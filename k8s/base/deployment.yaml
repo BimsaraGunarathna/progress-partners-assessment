@@ -1,0 +1,125 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: checkout-api
+  labels:
+    app.kubernetes.io/name: checkout-api
+spec:
+  replicas: 3
+  revisionHistoryLimit: 5
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: checkout-api
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      # Never drop below the current replica count during a rollout: surge first, then
+      # retire. maxUnavailable > 0 means a deploy reduces capacity at the moment it is
+      # also introducing risk.
+      maxUnavailable: 0
+      maxSurge: 1
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: checkout-api
+    spec:
+      serviceAccountName: checkout-api
+      automountServiceAccountToken: false # nothing here talks to the Kubernetes API
+
+      # Must exceed the app's DRAIN_DELAY + SHUTDOWN_TIMEOUT, or the kubelet SIGKILLs
+      # mid-drain and the graceful shutdown never completes. 5s + 25s, plus headroom.
+      terminationGracePeriodSeconds: 40
+
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+
+      # Spread across zones so losing an AZ costs a third of capacity rather than all of
+      # it. ScheduleAnyway rather than DoNotSchedule: during an AZ outage, an unbalanced
+      # pod that is running beats a balanced pod that is Pending.
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: checkout-api
+
+      containers:
+        - name: checkout-api
+          # Overwritten by CI with an immutable digest reference — see cd.yml. A tag can
+          # be repointed at different content; a digest cannot.
+          image: checkout-api:1.0.0
+          imagePullPolicy: IfNotPresent
+
+          ports:
+            - name: http
+              containerPort: 8080
+
+          env:
+            - name: VERSION
+              value: "1.0.0"
+            - name: DRAIN_DELAY
+              value: "5s"
+            - name: SHUTDOWN_TIMEOUT
+              value: "25s"
+
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+
+          resources:
+            requests:
+              # Requests are what the scheduler packs against, so they are the number
+              # that matters for cost.
+              cpu: 100m
+              memory: 64Mi
+            limits:
+              # No CPU limit, deliberately. A CPU limit throttles via CFS quota and adds
+              # tail latency precisely under load, which is when the 200ms p99 objective
+              # is hardest to hold. Requests plus the HPA control capacity; the limit
+              # only degrades the p99 it is meant to protect.
+              memory: 128Mi
+
+          # Three distinct probes, because they answer three different questions.
+          # Collapsing them into one is the most common probe mistake: a single probe
+          # either restarts pods that are merely busy, or keeps sending traffic to pods
+          # that are not ready.
+          startupProbe:
+            # Buys a slow start up to 30s without forcing a lax livenessProbe on the
+            # steady state.
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 2
+            failureThreshold: 15
+
+          livenessProbe:
+            # "Is the process wedged?" A restart is the only remedy this can trigger, so
+            # it must not depend on anything a restart cannot fix.
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 10
+            timeoutSeconds: 2
+            failureThreshold: 3
+
+          readinessProbe:
+            # "Should traffic come here now?" This is the one that flips during a drain.
+            httpGet: { path: /readyz, port: http }
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 2
+
+          volumeMounts:
+            # readOnlyRootFilesystem is enforced above, so anything needing to write
+            # gets an explicit emptyDir. This app writes nothing but /tmp is cheap
+            # insurance for the Go runtime.
+            - name: tmp
+              mountPath: /tmp
+
+      volumes:
+        - name: tmp
+          emptyDir: {}

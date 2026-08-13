@@ -1,0 +1,66 @@
+# Layer 3 of ADR-0004. Without these, every pod in the cluster can reach every other pod
+# regardless of how carefully the VPC subnets were designed — the network segmentation in
+# Terraform stops at the node boundary.
+#
+# Rollout order matters: in a real cluster these go out in Cilium's audit mode first, so
+# what *would* be denied is logged for two weeks before anything is enforced.
+
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+spec:
+  # Empty selector = every pod in the namespace. Deny is the baseline; everything below
+  # is an explicit, reviewable exception.
+  podSelector: {}
+  policyTypes:
+    - Ingress
+    - Egress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: checkout-api
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: checkout-api
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    # Application traffic from the ingress controller only. Not from anywhere in the
+    # cluster that happens to know the Service name.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ingress-nginx
+      ports:
+        - port: 8080
+          protocol: TCP
+    # Prometheus scraping /metrics. Separate rule, because the monitoring namespace
+    # should not inherit the ingress controller's access and vice versa.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+      ports:
+        - port: 8080
+          protocol: TCP
+  egress:
+    # DNS, and nothing else. This service makes no outbound calls, so its egress
+    # allow-list is close to empty — which is the point of writing egress rules at all.
+    # A compromised pod here cannot reach the internet, the metadata endpoint, or any
+    # other service in the cluster.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP

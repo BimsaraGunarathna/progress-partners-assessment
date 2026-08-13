@@ -1,0 +1,14 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: checkout
+  labels:
+    # The NetworkPolicies in other namespaces select on this label, and Kubernetes sets
+    # kubernetes.io/metadata.name automatically — but declaring it makes the dependency
+    # visible to anyone reading the policy.
+    kubernetes.io/metadata.name: checkout
+    # Enforce the restricted Pod Security Standard at the namespace level, so a workload
+    # that tries to run privileged is rejected by the API server rather than relying on
+    # every deployment author to set securityContext correctly.
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
