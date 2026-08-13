@@ -114,9 +114,16 @@ resource "aws_eks_cluster" "this" {
 # Terraform — so a cluster version upgrade silently leaves the CNI several versions
 # behind the control plane. Declaring them makes the version a reviewable value.
 #
-# CONSERVATIVE resolution means a conflict with a field someone changed by hand fails the
-# apply rather than overwriting it. OVERWRITE is the right choice once nobody edits these
-# by hand, and this estate is not there yet.
+# The two resolution arguments are not the same setting and do not take the same values.
+# On create the API accepts NONE or OVERWRITE; on update it also accepts PRESERVE.
+#
+# OVERWRITE on create: a new cluster already has self-managed copies of these addons, and
+# NONE fails the apply against them — the addon can never be adopted, which is the whole
+# point of declaring it. On create there is no operator change worth keeping.
+#
+# PRESERVE on update: a field an operator changed by hand during an incident survives the
+# next apply instead of being silently reverted. The cost is drift that Terraform reports
+# and does not fix, which is the right way round — the plan shows it and a human decides.
 resource "aws_eks_addon" "this" {
   for_each = var.addon_versions
 
