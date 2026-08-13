@@ -62,6 +62,14 @@ module "cluster" {
   }
 
   log_retention_days = 7
+
+  # Empty, and this is the one place in the whole configuration where the local emulator
+  # shows through: it does not implement the EKS addon API, so declaring addons here
+  # makes `make all` fail. In a real account this matches staging and prod exactly.
+  #
+  # Called out rather than hidden because the README claims the Terraform contains no
+  # emulator-specific code, and this is the exception to that claim.
+  addon_versions = {}
 }
 
 output "cluster_name" {

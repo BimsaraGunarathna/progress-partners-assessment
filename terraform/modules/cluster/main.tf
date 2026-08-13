@@ -80,8 +80,19 @@ resource "aws_eks_cluster" "this" {
     resources = ["secrets"]
   }
 
-  # API rather than CONFIG_MAP: cluster access is IAM, managed in Terraform and visible
-  # in a PR diff, instead of a hand-edited aws-auth ConfigMap that nobody can audit.
+  # API rather than CONFIG_MAP: cluster access becomes IAM, so it can be managed in
+  # Terraform and reviewed in a PR diff instead of living in a hand-edited aws-auth
+  # ConfigMap that nobody can audit.
+  #
+  # Note what this configuration does and does not achieve today. Switching the mode is
+  # the prerequisite; the payoff comes from `aws_eks_access_entry` resources, and there
+  # are none here. With `bootstrap_cluster_creator_admin_permissions = true` and no
+  # entries, cluster-admin belongs to whichever principal ran the first apply — which is
+  # not visible in any diff. In a real account this is `false`, with explicit access
+  # entries mapping the platform team's role to `AmazonEKSClusterAdminPolicy` and the
+  # deploy role to a namespace-scoped policy. It is left `true` here because the emulator
+  # has no IAM principals to grant access to, and locking out the only caller would make
+  # the cluster unusable for the rest of the demonstration.
   access_config {
     authentication_mode                         = "API"
     bootstrap_cluster_creator_admin_permissions = true
@@ -93,6 +104,33 @@ resource "aws_eks_cluster" "this" {
     aws_iam_role_policy_attachment.cluster,
     aws_cloudwatch_log_group.cluster,
   ]
+}
+
+# --- Addons -----------------------------------------------------------------------
+
+# vpc-cni, coredns and kube-proxy exist on every EKS cluster whether or not they are
+# declared. Left undeclared they are "self-managed": pinned to whatever version EKS
+# installed on the day the cluster was created, upgraded by nobody, and invisible in
+# Terraform — so a cluster version upgrade silently leaves the CNI several versions
+# behind the control plane. Declaring them makes the version a reviewable value.
+#
+# CONSERVATIVE resolution means a conflict with a field someone changed by hand fails the
+# apply rather than overwriting it. OVERWRITE is the right choice once nobody edits these
+# by hand, and this estate is not there yet.
+resource "aws_eks_addon" "this" {
+  for_each = var.addon_versions
+
+  cluster_name  = aws_eks_cluster.this.name
+  addon_name    = each.key
+  addon_version = each.value
+
+  resolve_conflicts_on_create = "OVERWRITE"
+  resolve_conflicts_on_update = "PRESERVE"
+
+  tags = local.tags
+
+  # coredns schedules onto nodes, so it cannot become healthy before there are any.
+  depends_on = [aws_eks_node_group.this]
 }
 
 # --- Nodes ------------------------------------------------------------------------

@@ -73,6 +73,20 @@ variable "log_retention_days" {
   default     = 30
 }
 
+variable "addon_versions" {
+  description = <<-EOT
+    EKS managed addons, as addon name => version. Pinned rather than defaulted to
+    "latest available": an addon that upgrades itself on the next apply turns an
+    unrelated change into a CNI upgrade, and the CNI is the component whose failure
+    takes every pod on the node with it.
+
+    Empty by default so the local emulator, which does not implement the addon API,
+    can provision a cluster. Every real environment sets it.
+  EOT
+  type        = map(string)
+  default     = {}
+}
+
 variable "tags" {
   description = "Tags applied to every resource in the module."
   type        = map(string)

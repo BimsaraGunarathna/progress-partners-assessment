@@ -54,6 +54,12 @@ module "cluster" {
 
   log_types          = ["api", "audit", "authenticator", "controllerManager", "scheduler"]
   log_retention_days = 90
+
+  addon_versions = {
+    "vpc-cni"    = "v1.19.2-eksbuild.1"
+    "coredns"    = "v1.11.4-eksbuild.2"
+    "kube-proxy" = "v1.31.3-eksbuild.2"
+  }
 }
 
 output "cluster_name" {
