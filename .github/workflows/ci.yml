@@ -188,19 +188,19 @@ jobs:
       # parses every expression and the unit tests assert what each alert does on a given
       # series. `health=ok` in the Prometheus UI does not mean a rule can ever fire —
       # a rule over a metric that does not exist is `ok` and silent forever.
-      - name: Check and unit-test alert rules
-        run: |
-          docker run --rm -v "$PWD:/w" -w /w \
-            prom/prometheus@sha256:6559acbd5d770b15bb3c954629ce190ac3cbbdb2b7f1c30f0385c4e05104e218 \
-            sh -c '
-              /bin/promtool check rules /w/k8s/observability/rules/slo.rules.yml &&
-              /bin/promtool test rules /w/k8s/observability/rules/slo.rules.test.yml
-            '
-
-      # ADR-0006 states every alert carries a runbook_url. This is the check that makes
-      # that a property of the repository rather than a claim in a document.
-      - name: Every alert must carry a runbook_url that resolves
-        run: ./scripts/check-runbooks.sh
+      #
+      # `make rules` rather than an inline `docker run`, because the inline version was
+      # wrong and stayed wrong: `prom/prometheus` sets ENTRYPOINT ["/bin/prometheus"], so
+      # `docker run … sh -c '…'` passed `sh -c` to Prometheus as arguments and the step
+      # exited 1 on every run without ever parsing a rule. The Makefile target had
+      # `--entrypoint /bin/promtool` and was correct. Two copies of the same command
+      # drifted the moment there were two copies; there is now one, and CI runs it.
+      #
+      # It also covers ADR-0006's claim that every alert carries a runbook_url, via
+      # scripts/check-runbooks.sh — the check that makes that a property of the
+      # repository rather than a claim in a document.
+      - name: Check and unit-test alert rules, and verify runbook links
+        run: make rules
 
       # Policy checks the schema cannot express: no :latest tags, no running as root,
       # resource requests present. Catches the regressions that are syntactically valid.
