@@ -1,0 +1,41 @@
+# Interview prep — never part of the submission
+question/
+answers/
+
+# Terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+crash.log
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+.terraformrc
+terraform.rc
+
+# Provider lock files ARE committed on purpose — pinned provider hashes are a
+# supply-chain control, not build noise. Do not add .terraform.lock.hcl here.
+
+# Variable files carry account IDs and CIDRs; the checked-in *.auto.tfvars for
+# the local emulator are safe and explicitly allowed below.
+*.tfvars
+*.tfvars.json
+!local.auto.tfvars
+!example.tfvars
+
+# Credentials / local env
+.env
+.env.*
+.envrc
+.direnv/
+*.pem
+*.key
+
+# Build output
+app/bin/
+
+# OS cruft
+.DS_Store
+Thumbs.db

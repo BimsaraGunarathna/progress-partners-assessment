@@ -1,0 +1,124 @@
+# ADR-0004: Least privilege in four layers, and what it costs to run
+
+**Status:** Accepted · **Date:** 2026-08-13 · **Deciders:** Platform, Security
+
+## Context
+
+"Network traffic must strictly adhere to the principle of least privilege" is a
+requirement that everyone agrees with and few teams sustain. The reason is not ignorance —
+it is that least privilege is a **debugging tax**. Every incident where the answer is "a
+policy blocked it" trains the team to write wider policies, and eighteen months later the
+default is `allow all` with extra steps.
+
+So this ADR has two jobs: define the layers, and define how we pay the tax without the
+team routing around us.
+
+## Decision
+
+### Four layers, each catching what the one above misses
+
+| Layer | Control | Catches |
+|---|---|---|
+| 1. Subnet | 3 tiers per AZ: public (ALB only), private (pods), **data (no NAT route)** | A compromised database or cache cannot call out to the internet. Exfiltration needs a second hop |
+| 2. Instance | Security groups **referencing other security groups**, never CIDRs. **No port 22 anywhere** — SSM Session Manager for access | Lateral movement between tiers. Removes the bastion, the SSH key distribution problem, and the audit finding |
+| 3. Pod | Cilium `NetworkPolicy`, **default-deny per namespace**, explicit egress allow-lists | Lateral movement *inside* the cluster, which layers 1–2 cannot see at all |
+| 4. Identity | EKS **Pod Identity** per service. No node-role permissions. No wildcards in any policy | A compromised pod gets that service's permissions, not the node's — i.e. not every service's |
+
+Layer 3 is the one that is usually missing. Without NetworkPolicy, every pod in the cluster
+can reach every other pod, so the careful subnet design in layer 1 protects nothing once an
+attacker is inside any container.
+
+**Egress is allow-listed, not just ingress.** Ingress rules stop attackers getting in;
+egress rules stop data getting out, and the requirement here is about protecting PII.
+VPC endpoints for S3, ECR, KMS, Secrets Manager and CloudWatch Logs mean the private
+subnets need almost no internet egress at all — which is both the security control and, in
+the case of ECR image pulls, the largest single reduction in the NAT data-processing bill.
+
+### mTLS between services — and an honest description of what we get
+
+[ADR-0003](0003-pii-encryption.md) requires pod-to-pod traffic encrypted. **Cilium with
+WireGuard transparent encryption**, enabled with a flag, no sidecars.
+
+Being precise about what that does and does not give us, because the two get conflated:
+
+- It **does** encrypt all pod-to-pod traffic between nodes, satisfying "encrypted in
+  transit" for an auditor and for a real attacker on the network path.
+- It **does not** give per-workload mutual authentication. Encryption is node-to-node;
+  authorisation is Cilium's identity model, not a certificate the receiving workload
+  verifies.
+
+Where we need genuine per-workload identity — the identity service that holds tier-3 PII —
+that service terminates its own TLS with a SPIFFE certificate from cert-manager and
+verifies the client's. One service doing real mTLS beats forty services claiming it.
+
+### Paying the debugging tax
+
+Non-negotiable, or the whole thing decays:
+
+1. **Policies ship in audit mode first.** Cilium logs what *would* have been denied for two
+   weeks before enforcement. Nothing is enforced on traffic we have not first observed.
+2. **Hubble is on**, so "which policy dropped this?" is a 30-second answer with a flow log,
+   not an afternoon. This is the single highest-leverage item in the ADR.
+3. **A denied flow is an alert, not a mystery.** Drops are a metric with a dashboard; a
+   spike after a deploy pages the deploying team.
+4. **Policies live with the service**, in its own repo and chart. A team that owns its
+   policy fixes it; a team that files a ticket against platform learns to ask for `0.0.0.0/0`.
+
+### CIDR sizing — the mistake that is expensive to undo
+
+The VPC CNI gives pods real VPC IPs, which is what makes security-groups-for-pods possible.
+It also means **pods consume subnet IPs**, and subnets cannot be resized after creation.
+
+At the peak fleet from [architecture.md §2](../architecture.md#2-compute) — 34 nodes,
+~8 pods/node including DaemonSets — that is ~270 IPs today. With prefix delegation (a `/28`
+allocated per ENI) real consumption is several times higher, and the whole point of this
+platform is that it grows.
+
+| Subnet size | Usable IPs | Verdict |
+|---|---|---|
+| `/24` | 251 | Dies during the migration. Do not |
+| `/22` | 1,019 | Survives today, not a 3x growth |
+| **`/20` per private subnet per AZ** | **4,091** | Chosen. VPC `/16`, tiers carved out with room for a secondary CIDR |
+
+IPv4 space is free. Re-IPing a live cluster is not.
+
+## Consequences
+
+- **First incident under default-deny will be a policy problem**, and it will happen at a
+  bad time. Mitigated by audit mode and Hubble, not eliminated.
+- **Cilium replaces the VPC CNI**, which means the cluster's networking is no longer the
+  AWS default path. That costs us AWS support's familiarity and gains us NetworkPolicy,
+  Hubble and WireGuard without sidecars. It is the biggest bet in this ADR.
+- **SSM instead of SSH** means node access depends on the SSM agent and IAM. When SSM is
+  broken, we have no shell — accepted deliberately: nodes are cattle, and the recovery path
+  is to replace the node, not to log into it.
+- **VPC endpoints cost ~$7.50/month each per AZ.** Roughly $130/month for the set across 3
+  AZs, and they still come out ahead once ECR pull traffic stops crossing NAT.
+
+## Rejected alternatives
+
+**Istio (or any sidecar mesh) for mTLS and policy.** The honest attraction is that it gives
+per-workload mTLS, L7 policy and the retry/timeout behaviour in
+[ADR-0002](0002-service-communication.md) in one package. Rejected on overhead, with
+numbers: at ~100 pods peak, a sidecar at 100m CPU and 100 MiB is **~10 vCPU and ~10 GiB of
+pure infrastructure** — around three of our 34 nodes running nothing but proxies — plus two
+extra hops on every call inside a 200 ms p99 budget, plus an upgrade story that has taken
+down clusters. Reconsider at ~20+ services, or if per-workload mTLS becomes a hard audit
+requirement rather than a strong preference. Ambient mesh removes much of this objection
+and is the specific thing I would re-evaluate in six months.
+
+**Security groups for pods instead of NetworkPolicy.** Uses the primitive the team already
+knows and enforces in the VPC rather than in the CNI. Rejected because it is capped
+(a limited number of branch ENIs per node), it does not express "this namespace may not
+talk to that namespace", and it ties pod identity to an AWS construct that does not exist
+in the local or CI environments — so nobody can test a policy before production.
+
+**Wildcard IAM with permission boundaries as the safety net.** Fast to write and genuinely
+better than nothing. Rejected because a boundary limits the *maximum* privilege, not the
+*actual* one, and the audit question is what the role can do, not what it was prevented
+from doing. IAM Access Analyzer generating policies from CloudTrail gets us tight policies
+without hand-writing them, so the effort argument for wildcards does not hold.
+
+**Flat network, trust the perimeter.** The genuine baseline, and cheaper. Rejected outright
+by the brief's least-privilege requirement — and by the fact that a flat network turns any
+single container compromise into access to every service's data at once.
