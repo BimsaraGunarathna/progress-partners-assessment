@@ -43,7 +43,7 @@ Resource inventory from `terraform state list`:
 | 1 | `aws_eks_cluster` + 1 `aws_eks_node_group` |
 | 1 | `aws_flow_log` + log group + scoped IAM role |
 | 1 | `aws_kms_key.secrets` (envelope key for etcd secrets) |
-| 4 | node role policy attachments (worker, CNI, **ECR read-only**, SSM) |
+| 3 | node role policy attachments (worker, **ECR read-only**, SSM) |
 
 ## The three environments differ in code, not in a workspace selector
 
@@ -52,9 +52,17 @@ plan-validated:
 
 | Environment | Result | AZs | NAT gateways | Nodes |
 |---|---|---|---|---|
-| dev | **applied** — 53 resources | 2 | 1 | SPOT `t4g.medium` |
-| staging | plan: 53 to add | 2 | 1 | SPOT `t4g.large` |
-| prod | plan: **65 to add** | 3 | **3** | ON_DEMAND `m7g.large`/`xlarge` |
+| dev | **applied**, then re-planned — 52 to add | 2 | 1 | SPOT `t4g.medium` |
+| staging | plan: 54 to add | 2 | 1 | SPOT `t4g.large` |
+| prod | plan: **66 to add** | 3 | **3** | ON_DEMAND `m7g.large`/`xlarge` |
+
+These counts were re-taken after the changes below, because they moved and a stale number
+is the easiest kind of false claim to leave in a document. The apply above captured 53 in
+dev; dev now plans 52 because `AmazonEKS_CNI_Policy` came off the node role along with the
+VPC CNI (ADR-0004). Staging and prod each gained the `coredns` and `kube-proxy` addon pins
+and lost the `vpc-cni` one, so they moved the other way. The apply output is left as it was
+captured rather than re-run — it is a record of what happened, not a claim about the
+current tree.
 
 The 12-resource gap between staging and prod is the third AZ, plus prod's NAT-per-AZ:
 

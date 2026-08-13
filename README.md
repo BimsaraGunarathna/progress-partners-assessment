@@ -67,7 +67,7 @@ in dev — apply, capture the same evidence, and destroy it. The gap is in what 
 
 | Task | Where | Evidence |
 |---|---|---|
-| 1 — Multi-environment infrastructure | [`terraform/`](terraform/) | [dev applied, 53 resources; state locking proven enforced](evidence/task1-infrastructure.md) |
+| 1 — Multi-environment infrastructure | [`terraform/`](terraform/) | [dev applied, 53 resources at the time; state locking proven enforced](evidence/task1-infrastructure.md) |
 | 2 — Containerization | [`app/`](app/), [`k8s/`](k8s/) | [20.8MB distroless image; 14,680 requests through a rolling restart, zero failures](evidence/task2-container.md) |
 | 3 — CI/CD | [`.github/workflows/`](.github/workflows/) | [OIDC, immutable pins verified upstream, scan gates, signed images](evidence/task3-pipeline.md) |
 | 4 — Observability | [`k8s/observability/`](k8s/observability/), [`docs/runbooks/`](docs/runbooks/) | [the service killed outright; both alerts fired and split across receivers](evidence/task4-observability.md) |
@@ -222,8 +222,8 @@ The honest list. Everything here is a real gap, not a rhetorical one.
    this code provisions has no pod networking until the platform layer lands. The local
    k3s cluster the evidence runs on uses flannel, which is why the NetworkPolicy results
    in [task2](evidence/task2-container.md) are k3s's enforcement and not Cilium's.
-6. **Only `dev` was applied.** `staging` and `prod` are plan-validated (53 and 65
-   resources) and have never been stood up.
+6. **Only `dev` was applied.** `staging` and `prod` are plan-validated (54 and 66
+   resources, re-planned after the CNI change) and have never been stood up.
 7. **A second `plan` on applied dev is not clean** — an emulator fidelity gap in returned
    tags and `flow_log.iam_role_arn`, diagnosed and documented in
    [task1](evidence/task1-infrastructure.md).
