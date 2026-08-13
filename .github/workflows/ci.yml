@@ -183,6 +183,9 @@ jobs:
           # of this step, and that is exactly where the two alert-rule bugs got in.
           kubectl kustomize k8s/base | ./kubeconform -strict -summary -
           kubectl kustomize k8s/observability | ./kubeconform -strict -summary -
+          # The prod overlay too. An overlay nothing renders is an overlay that breaks
+          # the first time someone needs it, which is the day they deploy to prod.
+          kubectl kustomize k8s/observability-prod | ./kubeconform -strict -summary -
 
       # The gate that would have caught both alerting bugs found in review: `promtool`
       # parses every expression and the unit tests assert what each alert does on a given

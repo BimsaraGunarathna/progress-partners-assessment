@@ -191,6 +191,40 @@ at ~7 minutes; `ReplicasDegraded` tickets at ~20. That is a deliberate trade aga
 flapping, not an accident, and it is the sort of number worth knowing before an incident
 rather than during one.
 
+## Which cluster an alert came from
+
+`external_labels` used to be two literals — `cluster: pp-dev`, `environment: dev` — in the
+one config file every environment shares, so the same stack deployed to prod would have
+labelled every alert, every grouping key and every remote-write sample `dev`. The config
+now reads `${CLUSTER}` / `${ENVIRONMENT}`, expanded from the pod's environment by
+`--enable-feature=expand-external-labels`, and `k8s/observability-prod` patches the two
+variables and nothing else.
+
+Verified against the running pod rather than the file — the point of the mechanism is that
+the expansion happens at startup, so reading the ConfigMap proves nothing:
+
+```
+$ kubectl -n monitoring exec deploy/prometheus -- \
+    wget -qO- localhost:9090/api/v1/status/config
+global:
+  scrape_interval: 15s
+  ...
+  external_labels:
+    cluster: pp-dev
+    environment: dev
+
+$ kubectl kustomize k8s/observability-prod | grep -A4 'env:'
+        env:
+        - name: CLUSTER
+          value: pp-prod
+        - name: ENVIRONMENT
+          value: prod
+```
+
+The failure this prevents is specific: an alert that reaches the right people carrying the
+wrong cluster name sends them to the wrong dashboard, and they trust it because it came
+from the alerting system.
+
 ## What is deliberately not here
 
 - **Grafana.** Dashboards are for exploring an incident; alerts are what start one. With a

@@ -146,6 +146,7 @@ rules: ## Check and unit-test the Prometheus alert rules
 manifests: ## Render every kustomization, so a broken overlay fails here and not in CI
 	kubectl kustomize k8s/base >/dev/null
 	kubectl kustomize k8s/observability >/dev/null
+	kubectl kustomize k8s/observability-prod >/dev/null
 	@echo "manifests render"
 
 .PHONY: tidy

@@ -64,6 +64,10 @@ spec:
           args:
             - --config.file=/etc/prometheus/prometheus.yml
             - --storage.tsdb.path=/prometheus
+            # Without this the ${CLUSTER} and ${ENVIRONMENT} in the config's
+            # external_labels are taken literally and every series carries the string
+            # "${CLUSTER}". It is the only reason the two env vars below work.
+            - --enable-feature=expand-external-labels
             # 24h locally. In production this is the cost dial, and the reason the
             # cardinality budget exists — retention multiplies series count into storage.
             - --storage.tsdb.retention.time=24h
@@ -73,6 +77,16 @@ spec:
             # because the config and rules ConfigMaps are generated with a content hash
             # (see kustomization.yaml), so changing a rule changes the ConfigMap name and
             # rolls the pod. Reload-on-change without a reload endpoint.
+          # The one part of this stack that differs per environment. Base carries dev's
+          # values because base is what runs locally; k8s/observability-prod patches these
+          # two and nothing else. Alerts that arrive labelled with the wrong cluster during an
+          # incident are worse than no labels at all — they send people to the wrong
+          # dashboard while believing they are looking at the right one.
+          env:
+            - name: CLUSTER
+              value: pp-dev
+            - name: ENVIRONMENT
+              value: dev
           ports:
             - name: http
               containerPort: 9090

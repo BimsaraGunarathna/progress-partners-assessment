@@ -1,0 +1,27 @@
+# Everything prod changes about the monitoring stack: two environment variables.
+#
+# The alternative was a second copy of config/prometheus.yml with `cluster: pp-prod` in
+# it, which is how monitoring configs drift — the copy that is not exercised locally is
+# the one that goes stale, and it goes stale silently because nothing renders it.
+#
+# A sibling directory rather than k8s/observability/overlays/prod: kustomize refuses a
+# base that contains its own overlay ("cycle detected"), and moving the base down into
+# k8s/observability/base would rename the path referenced by the Makefile, both
+# workflows, and the evidence.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - ../observability
+
+patches:
+  - target:
+      kind: Deployment
+      name: prometheus
+    patch: |
+      - op: replace
+        path: /spec/template/spec/containers/0/env/0/value
+        value: pp-prod
+      - op: replace
+        path: /spec/template/spec/containers/0/env/1/value
+        value: prod

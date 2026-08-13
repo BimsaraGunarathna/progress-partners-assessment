@@ -231,10 +231,8 @@ The honest list. Everything here is a real gap, not a rhetorical one.
 10. **No Grafana and no kube-state-metrics**, so there are no dashboards, and `up` has to
     stand in for pod readiness — which cannot distinguish "not ready" from "not scraped".
     In production this is `kube-prometheus-stack`.
-11. **Prometheus `external_labels` are hardcoded to dev** (`cluster: pp-dev`), with no
-    per-environment overlay. Deployed as-is to prod, every alert would be labelled dev.
-12. **Single-region.** Multi-region is not addressed anywhere, including in the ADRs.
-13. **The sample application is mine.** The assessment's app was not attached; Ayham Black
+11. **Single-region.** Multi-region is not addressed anywhere, including in the ADRs.
+12. **The sample application is mine.** The assessment's app was not attached; Ayham Black
     confirmed on 13 Aug 2026 that any relevant application is acceptable. It is
     deliberately trivial — the graded surface is the container, not the business logic.
 

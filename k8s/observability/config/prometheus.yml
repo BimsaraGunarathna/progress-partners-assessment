@@ -1,9 +1,15 @@
 global:
   scrape_interval: 15s
   evaluation_interval: 15s
+  # Expanded from the pod's environment at startup, which requires
+  # --enable-feature=expand-external-labels on the Prometheus process (see
+  # prometheus.yaml). These were literals — `cluster: pp-dev` — in a file that every
+  # environment shares, so deployed to prod every alert, every remote-write sample and
+  # every Alertmanager grouping key would have said `dev`. The variables come from the
+  # Deployment, and an overlay patches the Deployment: k8s/observability-prod.
   external_labels:
-    cluster: pp-dev
-    environment: dev
+    cluster: ${CLUSTER}
+    environment: ${ENVIRONMENT}
 
 rule_files:
   - /etc/prometheus/rules/*.yml
