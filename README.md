@@ -201,17 +201,22 @@ The honest list. Everything here is a real gap, not a rhetorical one.
    This is the largest single gap in the pipeline, and it comes from two individually
    correct decisions that were never checked against each other.
 3. **No EKS Pod Identity.** ADR-0004 layer 4 specifies a role per service; what exists is
-   the node role carrying ECR read, SSM and the CNI policy, which every pod on the node
-   can use. The sample app makes no AWS calls, so there was nothing to scope — but the
-   control the ADR describes is not implemented.
+   the node role carrying ECR read and SSM, which every pod on the node can use. The
+   sample app makes no AWS calls, so there was nothing to scope — but the control the ADR
+   describes is not implemented.
 4. **No `aws_eks_access_entry` resources.** `authentication_mode = "API"` is set, which is
    the prerequisite, but with `bootstrap_cluster_creator_admin_permissions = true` and no
    entries, cluster-admin belongs to whoever ran the first apply and is not visible in any
    diff.
-5. **No ingress controller.** `k8s/base/ingress.yaml` describes the path from the internet
-   to the Service, but ingress-nginx, cert-manager and external-dns are cluster platform
-   components installed outside this repository and not installed locally. The Ingress is
-   schema-validated and unexercised.
+5. **No ingress controller, and no CNI.** `k8s/base/ingress.yaml` describes the path from
+   the internet to the Service, but ingress-nginx, cert-manager and external-dns are
+   cluster platform components installed outside this repository and not installed
+   locally. The Ingress is schema-validated and unexercised. **Cilium is in the same
+   category** and matters more: ADR-0004 makes it the CNI, the Terraform deliberately
+   does not declare the `vpc-cni` addon, and nothing here installs Cilium — so a cluster
+   this code provisions has no pod networking until the platform layer lands. The local
+   k3s cluster the evidence runs on uses flannel, which is why the NetworkPolicy results
+   in [task2](evidence/task2-container.md) are k3s's enforcement and not Cilium's.
 6. **Only `dev` was applied.** `staging` and `prod` are plan-validated (53 and 65
    resources) and have never been stood up.
 7. **A second `plan` on applied dev is not clean** — an emulator fidelity gap in returned

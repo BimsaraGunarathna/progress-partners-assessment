@@ -4,12 +4,12 @@ variable "name" {
 }
 
 variable "cidr_block" {
-  description = "VPC CIDR. Sized for VPC-CNI pod IPs, not just nodes — see ADR-0004."
+  description = "VPC CIDR. Carved into /22s per tier per AZ — see ADR-0004. Pods are on Cilium's overlay pool, not here."
   type        = string
 
   validation {
     condition     = tonumber(split("/", var.cidr_block)[1]) <= 16
-    error_message = "Use a /16 or larger. Pods consume subnet IPs under the VPC CNI and subnets cannot be resized after creation."
+    error_message = "Use a /16 or larger. Nine /22s fit inside it with room for a fourth AZ, and a subnet cannot be resized after creation."
   }
 }
 

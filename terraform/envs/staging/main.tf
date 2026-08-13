@@ -54,8 +54,8 @@ module "cluster" {
 
   # Pinned to the same versions prod runs. Staging exists to catch an addon upgrade
   # before prod does, which only works if the two are on the same versions to begin with.
+  # No vpc-cni — Cilium is the CNI. See the note in terraform/envs/prod/main.tf.
   addon_versions = {
-    "vpc-cni"    = "v1.19.2-eksbuild.1"
     "coredns"    = "v1.11.4-eksbuild.2"
     "kube-proxy" = "v1.31.3-eksbuild.2"
   }

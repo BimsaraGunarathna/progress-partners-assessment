@@ -55,8 +55,10 @@ module "cluster" {
   log_types          = ["api", "audit", "authenticator", "controllerManager", "scheduler"]
   log_retention_days = 90
 
+  # No vpc-cni. ADR-0004 runs Cilium in overlay mode as the CNI, and a managed vpc-cni
+  # addon would reinstall aws-node underneath it. Cilium itself is a platform component
+  # installed outside this repository — see the known weaknesses in README.md.
   addon_versions = {
-    "vpc-cni"    = "v1.19.2-eksbuild.1"
     "coredns"    = "v1.11.4-eksbuild.2"
     "kube-proxy" = "v1.31.3-eksbuild.2"
   }

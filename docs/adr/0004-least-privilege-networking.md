@@ -35,9 +35,11 @@ workload; a CIDR is acceptable only when it is the VPC's own block.
 **Layer 4 is specified here and NOT implemented in this repository's Terraform.** There
 is no `aws_eks_pod_identity_association` and no per-service role; the sample application
 makes no AWS calls, so there was nothing to scope. What exists is the node role, carrying
-ECR read, SSM and the CNI policy — which means every pod on a node can use all three.
-That is exactly the state this layer exists to replace, so it is called out rather than
-implied away. See the known weaknesses in [`README.md`](../../README.md).
+ECR read and SSM — which means every pod on a node can use both. That is exactly the state
+this layer exists to replace, so it is called out rather than implied away. (It used to
+carry `AmazonEKS_CNI_Policy` as well, and dropping the VPC CNI dropped that with it: no
+pod on a node can create or attach an ENI any more, which was the sharpest permission in
+the set.) See the known weaknesses in [`README.md`](../../README.md).
 
 Layer 3 is the one that is usually missing. Without NetworkPolicy, every pod in the cluster
 can reach every other pod, so the careful subnet design in layer 1 protects nothing once an
@@ -79,23 +81,40 @@ Non-negotiable, or the whole thing decays:
 4. **Policies live with the service**, in its own repo and chart. A team that owns its
    policy fixes it; a team that files a ticket against platform learns to ask for `0.0.0.0/0`.
 
-### CIDR sizing — the mistake that is expensive to undo
+### CIDR sizing — and the question that decides it
 
-The VPC CNI gives pods real VPC IPs, which is what makes security-groups-for-pods possible.
-It also means **pods consume subnet IPs**, and subnets cannot be resized after creation.
+Cilium replaces the VPC CNI, so the first question is whether pods get VPC-routable IPs at
+all. Under Cilium's ENI IPAM they would; under overlay mode (VXLAN, cluster-pool IPAM)
+they get an address from Cilium's own pool and the VPC never sees them.
 
-At the peak fleet from [architecture.md §2](../architecture.md#2-compute) — 34 nodes,
-~8 pods/node including DaemonSets — that is ~270 IPs today. With prefix delegation (a `/28`
-allocated per ENI) real consumption is several times higher, and the whole point of this
-platform is that it grows.
+Routable pod IPs buy exactly four things, and this platform collects none of them:
+
+| What it buys | Used here? |
+|---|---|
+| Security groups for pods | No. Layer 2 is instance SGs; pod-level control is layer 3 |
+| Load balancer `target-type: ip`, pods registered directly | No. One NLB in front of ingress-nginx, instance targets ([`k8s/base/ingress.yaml`](../../k8s/base/ingress.yaml)) |
+| Pod-granular VPC Flow Logs | No. Hubble answers this, at L3–L7, with policy verdicts attached |
+| A caller in a peered VPC dialling a pod IP directly | No. Everything enters through the NLB, including the monolith during the strangler migration ([ADR-0001](0001-strangler-fig-migration.md)) |
+
+So: **overlay mode, pods on `100.64.0.0/16`** (CGNAT space, `/24` per node — 256 nodes,
+non-routable in the VPC by construction and so it cannot collide with a peer's addressing
+during the migration). The VPC subnets then carry node ENIs, the NLB, the VPC endpoint
+ENIs and the data tier — nothing that scales with pod count.
+
+At the peak fleet from [architecture.md §2](../architecture.md#2-compute) — 34 nodes across
+3 AZs, ~12 per AZ — a private subnet holds ~12 node ENIs, 5 endpoint ENIs and an NLB ENI.
+Call it 20, double it for a surge replacement during a cluster upgrade, and it is 40.
 
 | Subnet size | Usable IPs | Verdict |
 |---|---|---|
-| `/24` | 251 | Dies during the migration. Do not |
-| `/22` | 1,019 | Survives today, not a 3x growth |
-| **`/20` per private subnet per AZ** | **4,091** | Chosen. VPC `/16`, tiers carved out with room for a secondary CIDR |
+| `/24` | 251 | Works, and leaves nothing for a mistake. A subnet cannot be resized |
+| **`/22` per subnet per tier per AZ** | **1,019** | Chosen. 25x the peak requirement, nine of them out of a `/16` |
+| `/20` | 4,091 | What this used to be, sized for VPC-CNI pod IPs. Paying for a property we just decided not to use |
 
-IPv4 space is free. Re-IPing a live cluster is not.
+The earlier version of this ADR sized `/20`s on "pods consume subnet IPs" and then declared
+that Cilium replaces the VPC CNI two paragraphs later. Both could not be true. IPv4 space
+is cheap but not free — an over-carved VPC is the thing that blocks the peering request two
+years from now — and re-IPing a live cluster is expensive either way.
 
 ## Consequences
 
@@ -104,6 +123,14 @@ IPv4 space is free. Re-IPing a live cluster is not.
 - **Cilium replaces the VPC CNI**, which means the cluster's networking is no longer the
   AWS default path. That costs us AWS support's familiarity and gains us NetworkPolicy,
   Hubble and WireGuard without sidecars. It is the biggest bet in this ADR.
+- **Overlay mode gives up pod-IP routability**, and the four things that depend on it are
+  in the table above. Two more costs that are not in it: VXLAN adds ~50 bytes of
+  encapsulation, so node MTU has to accommodate it or every large response fragments; and
+  an engineer debugging from an EC2 box cannot curl a pod directly, only the Service.
+  Moving to ENI IPAM later is possible and is a cluster rebuild, not a flag.
+- **Nothing installs Cilium in this repository.** Like ingress-nginx and cert-manager it
+  is a platform component layered on top of the Terraform, so the clusters this code
+  provisions have no CNI until it is installed. Listed in README.md, known weaknesses.
 - **SSM instead of SSH** means node access depends on the SSM agent and IAM. When SSM is
   broken, we have no shell — accepted deliberately: nodes are cattle, and the recovery path
   is to replace the node, not to log into it.

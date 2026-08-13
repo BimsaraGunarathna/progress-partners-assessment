@@ -108,11 +108,14 @@ resource "aws_eks_cluster" "this" {
 
 # --- Addons -----------------------------------------------------------------------
 
-# vpc-cni, coredns and kube-proxy exist on every EKS cluster whether or not they are
-# declared. Left undeclared they are "self-managed": pinned to whatever version EKS
-# installed on the day the cluster was created, upgraded by nobody, and invisible in
-# Terraform — so a cluster version upgrade silently leaves the CNI several versions
-# behind the control plane. Declaring them makes the version a reviewable value.
+# coredns and kube-proxy exist on every EKS cluster whether or not they are declared.
+# Left undeclared they are "self-managed": pinned to whatever version EKS installed on the
+# day the cluster was created, upgraded by nobody, and invisible in Terraform — so a
+# cluster version upgrade silently leaves them several versions behind the control plane.
+# Declaring them makes the version a reviewable value.
+#
+# vpc-cni is deliberately absent from every environment's map. ADR-0004 runs Cilium in
+# overlay mode, and a managed vpc-cni addon reinstalls aws-node under it.
 #
 # The two resolution arguments are not the same setting and do not take the same values.
 # On create the API accepts NONE or OVERWRITE; on update it also accepts PRESERVE.
@@ -160,7 +163,12 @@ resource "aws_iam_role" "node" {
 resource "aws_iam_role_policy_attachment" "node" {
   for_each = toset([
     "arn:aws:iam::aws:policy/AmazonEKSWorkerNodePolicy",
-    "arn:aws:iam::aws:policy/AmazonEKS_CNI_Policy",
+    # No AmazonEKS_CNI_Policy. It grants the node ec2:AssignPrivateIpAddresses,
+    # CreateNetworkInterface and AttachNetworkInterface — real VPC-mutating permissions
+    # that every pod on the node inherits through the node role. The VPC CNI needs them
+    # to hand pods VPC IPs; Cilium in overlay mode allocates from its own pool and does
+    # not. Dropping a CNI is also dropping the permissions it required.
+
     # Pull-only. Nodes have no permission to push images — that belongs to CI, which
     # authenticates with its own short-lived OIDC role.
     "arn:aws:iam::aws:policy/AmazonEC2ContainerRegistryReadOnly",
