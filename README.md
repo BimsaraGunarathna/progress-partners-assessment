@@ -42,21 +42,24 @@ Where the emulator diverges from AWS, it is documented rather than hidden:
 |---|---|---|
 | `Describe*` omits tags and `flow_log.iam_role_arn` | A second `plan` on applied dev is not clean | [task1](evidence/task1-infrastructure.md#where-the-emulator-diverges-from-aws--an-honest-note) |
 | `AssociateEncryptionConfig` unimplemented | Encryption config only settable at cluster create | [task1](evidence/task1-infrastructure.md) |
-| EKS managed addon API unimplemented | `dev` sets `addon_versions = {}`; staging and prod pin all three | [`envs/dev/main.tf`](terraform/envs/dev/main.tf) |
+| EKS managed addon API unimplemented | `dev` sets `addon_versions = {}`; staging and prod pin coredns and kube-proxy | [`envs/dev/main.tf`](terraform/envs/dev/main.tf) |
+| EKS access entry API unimplemented | `dev` has no `access_entries`; staging and prod map the deploy role to `pp:deploy` | [`envs/dev/main.tf`](terraform/envs/dev/main.tf) |
 
-That last row is the **only** place the emulator reaches into the configuration, and it is
-one variable in one environment rather than a branch in the modules.
+The last two rows are the **only** places the emulator reaches into the configuration, and
+both are an empty variable in one environment rather than a branch in the modules. Both
+were probed rather than assumed — `aws eks create-access-entry` against the emulator
+returns an S3 `InvalidArgument`, which is what an unrouted path looks like there.
 
-A fourth row used to sit here claiming that this k3s build does not evaluate NetworkPolicy
+A row used to sit here claiming that this k3s build does not evaluate NetworkPolicy
 `namespaceSelector`, with an overlay to work around it. **That was my mistake, not the
 emulator's** — the probe ran from the wrong namespace, so a correct denial was read as a
 broken feature. Re-tested with the source namespace recorded, every rule behaves as
 written; the overlay is deleted. The corrected matrix is in
 [task2](evidence/task2-container.md#networkpolicy--enforced-and-my-first-test-of-it-was-wrong).
 
-**With a real account I would change one line** — `addon_versions` in dev — apply, capture
-the same evidence, and destroy it. The gap is in what has been *proven*, not in what has
-been *written*.
+**With a real account I would change two lines** — `addon_versions` and `access_entries`
+in dev — apply, capture the same evidence, and destroy it. The gap is in what has been
+*proven*, not in what has been *written*.
 
 ---
 
@@ -252,11 +255,17 @@ pattern is more useful than any individual fix:
 | Rollback skipped `deploy-prod` entirely and built a malformed image reference | Only reachable during an incident |
 | The smoke test would have been rejected by the namespace's own Pod Security Standard, then denied by its own NetworkPolicy | Never ran — no cluster in CI |
 | I concluded k3s ignores `namespaceSelector` from probes that ran in the wrong namespace | A negative result about someone else's software is hard to falsify and conveniently excuses your own config |
+| The CI step added to unit-test the alert rules exited 1 on every run: `prom/prometheus` has `ENTRYPOINT ["/bin/prometheus"]`, so `docker run … sh -c '…'` handed the shell to Prometheus as arguments | It fails closed, so nothing shipped — but the step existed to prove the rules were tested and had never tested them. The Makefile target four lines from the same comment about local gates disagreeing with CI got it right |
+| The NetworkPolicy exception for the smoke test was justified by an RBAC rule that did not exist anywhere in the repository | The justification was in a comment, and comments are not evaluated |
 
-The common shape: **a check that cannot fail reads exactly like a check that passes.** The
-fix in each case was a test that fails first — `promtool test rules` and
-`scripts/check-runbooks.sh` now run in CI, and `make verify` runs the full offline gate set
-rather than the subset it previously ran while claiming otherwise.
+The common shape: **a check that cannot fail reads exactly like a check that passes**, and
+a control described in a comment reads exactly like a control that exists. The fix in each
+case was a test that fails first: CI now runs `make rules` rather than its own copy of the
+command, so the local gate and the CI gate cannot drift apart again, and `make verify` runs
+the full offline gate set rather than the subset it previously ran while claiming otherwise.
+
+The last two rows are from the review pass after this section was written, which is the
+honest reason to keep the section: the pattern did not stop once it had been named.
 
 ---
 
@@ -269,10 +278,11 @@ rather than the subset it previously ran while claiming otherwise.
 │   ├── modules/              network · cluster · ecr
 │   └── envs/{dev,staging,prod}
 ├── k8s/
-│   ├── base/                 deployment, service, ingress, HPA, PDB, NetworkPolicy
-│   └── observability/        Prometheus, Alertmanager
-│       ├── config/           prometheus.yml — a real file, not a YAML string
-│       └── rules/            alert rules + promtool unit tests
+│   ├── base/                 deployment, service, ingress, HPA, PDB, NetworkPolicy, RBAC
+│   ├── observability/        Prometheus, Alertmanager
+│   │   ├── config/           prometheus.yml — a real file, not a YAML string
+│   │   └── rules/            alert rules + promtool unit tests
+│   └── observability-prod/   overlay: the two labels that differ per environment
 ├── scripts/                  check-runbooks.sh — a CI gate, not a helper
 ├── .github/workflows/        ci · terraform · cd
 ├── docs/
