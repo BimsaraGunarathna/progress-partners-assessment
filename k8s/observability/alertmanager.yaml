@@ -1,0 +1,110 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: alertmanager-config
+  namespace: monitoring
+data:
+  alertmanager.yml: |
+    global:
+      resolve_timeout: 5m
+
+    route:
+      receiver: tickets          # default: nobody gets woken up by accident
+      group_by: [alertname, namespace]
+      group_wait: 30s            # let related alerts arrive so one incident is one page
+      group_interval: 5m
+      repeat_interval: 4h
+
+      routes:
+        # The routing decision that makes alerts actionable: severity=page goes to the
+        # on-call pager, everything else goes to a queue that is worked during the day.
+        # ADR-0006 assigns that label per alert with a stated reason, so the routing is
+        # a consequence of the alert design rather than a separate opinion.
+        - matchers: [severity="page"]
+          receiver: pager
+          group_wait: 10s
+          repeat_interval: 1h
+
+    inhibit_rules:
+      # If we cannot scrape a target, its SLO alerts are meaningless — suppress them so
+      # the responder gets one actionable page instead of five derived ones.
+      - source_matchers: [alertname="ScrapeTargetDown"]
+        target_matchers: [severity="page"]
+        equal: [namespace]
+
+    receivers:
+      - name: pager
+        webhook_configs:
+          # Placeholder. In production this is PagerDuty or Opsgenie, with the routing
+          # key from a Kubernetes Secret sourced from AWS Secrets Manager — never in a
+          # ConfigMap, which is what this file is.
+          - url: http://pager.example.invalid/hook
+            send_resolved: true
+      - name: tickets
+        webhook_configs:
+          - url: http://tickets.example.invalid/hook
+            send_resolved: true
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: alertmanager
+  namespace: monitoring
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: alertmanager
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: alertmanager
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        fsGroup: 65534
+      containers:
+        - name: alertmanager
+          image: prom/alertmanager:v0.28.0
+          args:
+            - --config.file=/etc/alertmanager/alertmanager.yml
+            - --storage.path=/alertmanager
+          ports:
+            - name: http
+              containerPort: 9093
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 25m
+              memory: 32Mi
+            limits:
+              memory: 64Mi
+          readinessProbe:
+            httpGet: { path: /-/ready, port: http }
+            periodSeconds: 5
+          volumeMounts:
+            - { name: config, mountPath: /etc/alertmanager }
+            - { name: data, mountPath: /alertmanager }
+      volumes:
+        - name: config
+          configMap: { name: alertmanager-config }
+        - name: data
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: alertmanager
+  namespace: monitoring
+spec:
+  selector:
+    app.kubernetes.io/name: alertmanager
+  ports:
+    - name: http
+      port: 9093
+      targetPort: http

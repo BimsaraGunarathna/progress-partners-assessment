@@ -1,0 +1,41 @@
+# Local-emulator overlay. Exists for exactly one reason, and it is a limitation of the
+# emulator rather than a design choice.
+#
+# The k3s build behind the emulated EKS control plane does not evaluate
+# `namespaceSelector` in NetworkPolicy ingress rules — verified by isolation: on the
+# identical policy and pod selector, an `ipBlock` rule and an allow-all rule both take
+# effect while the namespaceSelector rule does not (see evidence/task2-container.md).
+#
+# The consequence is that Prometheus, which lives in the `monitoring` namespace, cannot
+# scrape the application through the base policy. Rather than weaken the base manifest —
+# `namespaceSelector` is standard Kubernetes, is supported by Cilium (ADR-0004), and is
+# the correct expression of the intent — the workaround is confined to this overlay,
+# which is never applied to a real cluster.
+#
+#   Base (production):  allow ingress from the monitoring *namespace*
+#   Here (local only):  allow ingress from the pod CIDR
+#
+# The local version is genuinely weaker: it permits any pod in the cluster, not only
+# monitoring. That is acceptable for a laptop and would not be acceptable anywhere else,
+# which is why it lives here and is labelled.
+
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - ../../base
+
+patches:
+  - target:
+      kind: NetworkPolicy
+      name: checkout-api
+    patch: |
+      - op: replace
+        path: /spec/ingress
+        value:
+          - from:
+              - ipBlock:
+                  cidr: 10.42.0.0/16
+            ports:
+              - port: 8080
+                protocol: TCP
