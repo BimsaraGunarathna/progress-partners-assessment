@@ -66,14 +66,23 @@ Deployed to the k3s cluster that Terraform provisioned in Task 1:
 
 ```
 $ kubectl -n checkout get deploy,pods,pdb
+NAME                           READY   UP-TO-DATE   AVAILABLE
 deployment.apps/checkout-api   3/3     3            3
 
-pod/checkout-api-6d4cbf9f6f-5rnjp   1/1     Running   0
-pod/checkout-api-6d4cbf9f6f-gg6xj   1/1     Running   0
-pod/checkout-api-6d4cbf9f6f-r5vrh   1/1     Running   0
+NAME                                READY   STATUS    RESTARTS
+pod/checkout-api-6d9cf4bffc-9s957   1/1     Running   0
+pod/checkout-api-6d9cf4bffc-pgmk7   1/1     Running   0
+pod/checkout-api-6d9cf4bffc-q5xhj   1/1     Running   0
 
-poddisruptionbudget.policy/checkout-api   minAvailable 2   ALLOWED DISRUPTIONS 1
+NAME                                      MIN AVAILABLE   MAX UNAVAILABLE   ALLOWED DISRUPTIONS
+poddisruptionbudget.policy/checkout-api   N/A             25%               1
 ```
+
+Re-captured after the PDB changed from `minAvailable: 2` to `maxUnavailable: 25%`. The
+allowed-disruption count is 1 either way at three replicas, which is exactly why the
+original was easy to leave wrong: the two are indistinguishable at minimum scale and
+diverge at the top of the HPA range, where `minAvailable: 2` would permit 18 simultaneous
+evictions out of 20 pods.
 
 Security context as actually admitted by the API server:
 
@@ -150,6 +159,31 @@ protection people assume they have and usually do not — `default-deny` with
 `podSelector: {}` covers pods *inside* the namespace, so a compromised sidecar cannot
 reach the application beside it. And the `monitoring` row is what makes the design work:
 Prometheus scrapes through a `namespaceSelector` rule while everything else is refused.
+
+### What the smoke-test exception rests on
+
+The `checkout.pp/role=smoke-test` row above is a hole in default-deny, and it is only as
+strong as the control over who can set that label. That control is `k8s/base/rbac.yaml`,
+and it is checkable:
+
+```
+$ kubectl -n checkout auth can-i create pods       --as=deploy-role --as-group=pp:deploy
+yes
+$ kubectl -n checkout auth can-i patch deployments --as=deploy-role --as-group=pp:deploy
+yes
+$ kubectl -n checkout auth can-i get secrets       --as=deploy-role --as-group=pp:deploy
+no
+$ kubectl -n checkout auth can-i create pods       --as=random-user
+no
+```
+
+The fourth line is the one that matters: an identity outside `pp:deploy` cannot create a
+pod in this namespace at all, so it cannot create one carrying the label the policy admits.
+Until this file existed the comment in `networkpolicy.yaml` asserted that property and
+nothing enforced it — the exception was resting on an RBAC rule I had described but never
+written. In a real cluster `pp:deploy` is reached through the `aws_eks_access_entry` in
+`terraform/modules/cluster/main.tf`; the `--as-group` flag above is how you test the same
+binding without IAM.
 
 ### Correcting an earlier claim on this page
 
