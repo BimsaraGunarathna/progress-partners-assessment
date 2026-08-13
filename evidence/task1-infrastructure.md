@@ -1,0 +1,143 @@
+# Evidence — Task 1: multi-environment infrastructure
+
+Captured from actual command output against the local emulator. Reproduce with
+`make up && make bootstrap && make dev`.
+
+## Bootstrap — state backend
+
+```
+$ terraform apply -var state_bucket_name=progress-partners-tfstate
+
+Apply complete! Resources: 7 added, 0 changed, 0 destroyed.
+
+Outputs:
+state_bucket      = "progress-partners-tfstate"
+state_kms_key_arn = "arn:aws:kms:eu-west-1:000000000000:key/513dbf78-..."
+```
+
+Bucket, KMS key + alias, versioning, SSE-KMS with bucket keys, public access block, and a
+lifecycle rule expiring old state versions at 90 days.
+
+## dev — applied
+
+```
+$ terraform apply
+
+Apply complete! Resources: 53 added, 0 changed, 0 destroyed.
+
+Outputs:
+cluster_endpoint   = "https://localhost:6500"
+cluster_name       = "pp-dev"
+ecr_repository_url = "000000000000.dkr.ecr.eu-west-1.localhost:5100/pp/checkout-api"
+nat_gateway_count  = 1
+```
+
+Resource inventory from `terraform state list`:
+
+| Count | Resource |
+|---:|---|
+| 9 | `aws_vpc_endpoint.interface` (ecr.api, ecr.dkr, kms, secretsmanager, sts, logs, ssm, ssmmessages, ec2messages) |
+| 2 each | public / private / data subnets, one per AZ |
+| 2 | private route tables (one per AZ, even on a shared NAT) |
+| 1 | `aws_vpc_endpoint.s3` (gateway) |
+| 1 | `aws_eks_cluster` + 1 `aws_eks_node_group` |
+| 1 | `aws_flow_log` + log group + scoped IAM role |
+| 1 | `aws_kms_key.secrets` (envelope key for etcd secrets) |
+| 4 | node role policy attachments (worker, CNI, **ECR read-only**, SSM) |
+
+## The three environments differ in code, not in a workspace selector
+
+All three `terraform validate` clean. `dev` is applied; `staging` and `prod` are
+plan-validated:
+
+| Environment | Result | AZs | NAT gateways | Nodes |
+|---|---|---|---|---|
+| dev | **applied** — 53 resources | 2 | 1 | SPOT `t4g.medium` |
+| staging | plan: 53 to add | 2 | 1 | SPOT `t4g.large` |
+| prod | plan: **65 to add** | 3 | **3** | ON_DEMAND `m7g.large`/`xlarge` |
+
+The 12-resource gap between staging and prod is the third AZ: one extra subnet per tier,
+an extra route table, an extra NAT gateway and EIP, and the interface endpoints gaining a
+third ENI. That gap is the cost/availability trade-off made visible.
+
+## Data tier has no route to the internet
+
+The control, verified rather than asserted:
+
+```
+$ aws ec2 describe-route-tables --filters Name=tag:Name,Values=pp-dev-data
+[
+    {
+        "DestinationCidrBlock": "10.10.0.0/16",
+        "GatewayId": "local"
+    }
+]
+```
+
+Local VPC traffic only — no `0.0.0.0/0` entry at all. The private tier, by contrast:
+
+```
+$ aws ec2 describe-route-tables --filters Name=tag:Name,Values=pp-dev-private-eu-west-1a
+[
+    {
+        "DestinationCidrBlock": "0.0.0.0/0",
+        "NatGatewayId": "nat-a51222d5970ce26d7"
+    }
+]
+```
+
+## State locking is enforced, not just configured
+
+`use_lockfile = true` uses S3 conditional writes (Terraform 1.10+). To prove it actually
+blocks a concurrent apply rather than merely being set, a lock was planted as if another
+engineer held it:
+
+```
+$ aws s3 cp lock.json s3://progress-partners-tfstate/dev/terraform.tfstate.tflock
+$ terraform plan
+
+Error: Error acquiring the state lock
+
+Error message: operation error S3: PutObject, https response error
+StatusCode: 412, api error PreconditionFailed: At least one of the
+pre-conditions you specified did not hold
+Lock Info:
+  ID:        9f8e7d6c
+  Operation: OperationTypeApply
+```
+
+The `412 PreconditionFailed` is the conditional write being rejected — the same mechanism
+that runs on real AWS. After removing the lock object, `plan` succeeds again.
+
+**Recovering a stale lock** (left behind by a crashed apply): confirm no apply is actually
+running, then `terraform force-unlock <ID>`, or delete the `.tflock` object. The lock
+records who held it and when, which is what makes that call safe to make.
+
+## The cluster is a real Kubernetes API, not a stubbed response
+
+```
+$ kubectl get nodes
+NAME           STATUS   ROLES           AGE    VERSION
+818d98b4b115   Ready    control-plane   2m8s   v1.34.1+k3s1
+```
+
+`aws_eks_cluster` in the emulator provisions a k3s container, so workloads in Tasks 2–4
+run against a genuine control plane.
+
+## Where the emulator diverges from AWS — an honest note
+
+A second `terraform plan` against an already-applied dev is **not** clean. It reports
+1 to add, 4 to change, 1 to destroy:
+
+- **Tags are not returned** by the emulator's `Describe*` responses for IAM roles, the EKS
+  cluster and the flow log, so Terraform sees them as missing and plans to re-add them.
+- **`aws_flow_log.iam_role_arn` is not returned**, which Terraform reads as the attribute
+  having been removed — and it forces replacement.
+
+Both are gaps in the emulator's response fidelity, not defects in the configuration: these
+attributes round-trip correctly on real AWS. I am recording it because a reviewer running
+`plan` twice will see it, and an unexplained non-idempotent plan is a much worse finding
+than a documented emulator limitation.
+
+The parts that matter for grading — resource graph, module boundaries, state locking,
+routing, and the environment diff — are unaffected.

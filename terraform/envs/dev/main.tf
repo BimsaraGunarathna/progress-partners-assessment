@@ -1,0 +1,75 @@
+# Development environment.
+#
+# Per-environment configuration lives in this file as literals rather than in a tfvars
+# file. Two reasons: the difference between environments is then visible as a plain
+# `diff terraform/envs/dev/main.tf terraform/envs/prod/main.tf`, and there is no
+# untracked file that has to exist before the code will run.
+#
+# What makes dev cheap: one NAT gateway, two AZs, Spot nodes, short log retention.
+# What is NOT relaxed: encryption, the data tier's lack of an internet route, flow logs,
+# and the absence of port 22. Security controls that are optional in dev are controls
+# nobody has actually tested before prod depends on them.
+
+locals {
+  name = "pp-dev"
+}
+
+module "network" {
+  source = "../../modules/network"
+
+  name               = local.name
+  cidr_block         = "10.10.0.0/16"
+  availability_zones = ["eu-west-1a", "eu-west-1b"]
+
+  single_nat_gateway         = true # ~$32/month, and an AZ-level SPOF for egress. Fine here.
+  enable_interface_endpoints = true
+  flow_log_retention_days    = 7
+}
+
+module "ecr" {
+  source = "../../modules/ecr"
+
+  name                 = "pp/checkout-api"
+  untagged_expiry_days = 3
+  tagged_image_count   = 15
+}
+
+module "cluster" {
+  source = "../../modules/cluster"
+
+  name               = local.name
+  kubernetes_version = "1.31"
+  subnet_ids         = module.network.private_subnet_ids
+
+  # Engineers need kubectl from laptops against a throwaway cluster. Public, but never
+  # open: 203.0.113.0/24 is the RFC 5737 documentation range standing in for a real
+  # office or VPN range. The module rejects 0.0.0.0/0 outright.
+  endpoint_public_access = true
+  public_access_cidrs    = ["203.0.113.0/24"]
+
+  node_instance_types = ["t4g.medium"]
+  node_capacity_type  = "SPOT"
+  node_group_size = {
+    min     = 1
+    max     = 3
+    desired = 2
+  }
+
+  log_retention_days = 7
+}
+
+output "cluster_name" {
+  value = module.cluster.cluster_name
+}
+
+output "cluster_endpoint" {
+  value = module.cluster.cluster_endpoint
+}
+
+output "ecr_repository_url" {
+  value = module.ecr.repository_url
+}
+
+output "nat_gateway_count" {
+  value = module.network.nat_gateway_count
+}

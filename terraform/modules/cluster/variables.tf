@@ -1,0 +1,80 @@
+variable "name" {
+  description = "Cluster name, conventionally <project>-<environment>."
+  type        = string
+}
+
+variable "kubernetes_version" {
+  description = "EKS control plane version. Pinned, never floating — an unpinned control plane upgrades itself on AWS's schedule, not ours."
+  type        = string
+}
+
+variable "subnet_ids" {
+  description = "Private subnets for the control plane ENIs and the nodes."
+  type        = list(string)
+}
+
+variable "endpoint_public_access" {
+  description = <<-EOT
+    Expose the Kubernetes API to the internet.
+
+    true for dev, where engineers need kubectl from laptops and the blast radius is a
+    throwaway cluster. false for prod, where access goes through a bastion-free path —
+    SSM port forwarding or a VPN — and the API server is not internet-reachable at all.
+  EOT
+  type        = bool
+  default     = false
+}
+
+variable "public_access_cidrs" {
+  description = "When endpoint_public_access is true, restrict it to these CIDRs. 0.0.0.0/0 here is an audit finding waiting to happen."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = !contains(var.public_access_cidrs, "0.0.0.0/0")
+    error_message = "0.0.0.0/0 is not permitted on the Kubernetes API endpoint. Narrow it to an office or VPN range, or set endpoint_public_access = false."
+  }
+}
+
+variable "node_instance_types" {
+  description = "Instance types for the managed node group. A list, not a string, so Spot capacity can draw from several pools."
+  type        = list(string)
+}
+
+variable "node_capacity_type" {
+  description = "ON_DEMAND or SPOT. Spot is the single largest lever on cluster cost; it is appropriate for stateless workloads that tolerate a 2-minute interruption notice."
+  type        = string
+  default     = "SPOT"
+
+  validation {
+    condition     = contains(["ON_DEMAND", "SPOT"], var.node_capacity_type)
+    error_message = "node_capacity_type must be ON_DEMAND or SPOT."
+  }
+}
+
+variable "node_group_size" {
+  description = "Managed node group scaling. desired sits between min and max; the cluster autoscaler moves it at runtime."
+  type = object({
+    min     = number
+    max     = number
+    desired = number
+  })
+}
+
+variable "log_types" {
+  description = "Control plane logs shipped to CloudWatch. The audit log is the one that matters for compliance; it is also the expensive one."
+  type        = list(string)
+  default     = ["api", "audit", "authenticator"]
+}
+
+variable "log_retention_days" {
+  description = "Retention for control plane logs."
+  type        = number
+  default     = 30
+}
+
+variable "tags" {
+  description = "Tags applied to every resource in the module."
+  type        = map(string)
+  default     = {}
+}
