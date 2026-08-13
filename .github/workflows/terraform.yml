@@ -94,6 +94,12 @@ jobs:
       - name: Plan
         id: plan
         working-directory: terraform/envs/${{ matrix.environment }}
+        env:
+          # The deploy role is created outside this repository, so its ARN arrives as a
+          # secret rather than as a resource. Unset for dev, which has no access entries;
+          # a missing secret produces an empty string and one fewer entry in the plan,
+          # which is visible in the PR comment rather than silent.
+          TF_VAR_deploy_role_arn: ${{ secrets[format('AWS_DEPLOY_ROLE_ARN_{0}', matrix.environment)] }}
         run: |
           terraform init -input=false
           terraform plan -input=false -no-color -out=tfplan | tee plan.txt
@@ -167,6 +173,8 @@ jobs:
 
       - name: Plan then apply that plan
         working-directory: terraform/envs/${{ matrix.environment }}
+        env:
+          TF_VAR_deploy_role_arn: ${{ secrets[format('AWS_DEPLOY_ROLE_ARN_{0}', matrix.environment)] }}
         run: |
           terraform init -input=false
           terraform plan -input=false -no-color -out=tfplan
@@ -200,6 +208,10 @@ jobs:
 
       - name: Plan
         working-directory: terraform/envs/prod
+        env:
+          # Only needed here, not in apply-prod: the variable is resolved into the saved
+          # plan file, and apply-prod applies that file without re-planning.
+          TF_VAR_deploy_role_arn: ${{ secrets.AWS_DEPLOY_ROLE_ARN_PROD }}
         run: |
           terraform init -input=false
           terraform plan -input=false -no-color -out=tfplan | tee "$GITHUB_STEP_SUMMARY"

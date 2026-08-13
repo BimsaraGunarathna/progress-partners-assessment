@@ -87,6 +87,22 @@ variable "addon_versions" {
   default     = {}
 }
 
+variable "access_entries" {
+  description = <<-EOT
+    IAM principals allowed to authenticate to the cluster, as principal ARN =>
+    Kubernetes groups. The groups are meaningless on their own: authorisation comes
+    from the Role/RoleBinding that names them, in k8s/base/rbac.yaml. That is the
+    point — no AmazonEKSClusterAdminPolicy association, so the pipeline's permissions
+    are reviewable as Kubernetes RBAC in this repository rather than as an AWS managed
+    policy nobody reads.
+
+    Empty by default for the same reason as addon_versions: the local emulator does not
+    implement the access entry API.
+  EOT
+  type        = map(list(string))
+  default     = {}
+}
+
 variable "tags" {
   description = "Tags applied to every resource in the module."
   type        = map(string)

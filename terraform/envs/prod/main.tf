@@ -55,6 +55,12 @@ module "cluster" {
   log_types          = ["api", "audit", "authenticator", "controllerManager", "scheduler"]
   log_retention_days = 90
 
+  # Authenticate the deploy role, and nothing more — its permissions come from the
+  # namespace-scoped Role in k8s/base/rbac.yaml, not from an EKS access policy.
+  access_entries = var.deploy_role_arn == "" ? {} : {
+    (var.deploy_role_arn) = ["pp:deploy"]
+  }
+
   # No vpc-cni. ADR-0004 runs Cilium in overlay mode as the CNI, and a managed vpc-cni
   # addon would reinstall aws-node underneath it. Cilium itself is a platform component
   # installed outside this repository — see the known weaknesses in README.md.

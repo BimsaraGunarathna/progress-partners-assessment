@@ -84,15 +84,12 @@ resource "aws_eks_cluster" "this" {
   # Terraform and reviewed in a PR diff instead of living in a hand-edited aws-auth
   # ConfigMap that nobody can audit.
   #
-  # Note what this configuration does and does not achieve today. Switching the mode is
-  # the prerequisite; the payoff comes from `aws_eks_access_entry` resources, and there
-  # are none here. With `bootstrap_cluster_creator_admin_permissions = true` and no
-  # entries, cluster-admin belongs to whichever principal ran the first apply — which is
-  # not visible in any diff. In a real account this is `false`, with explicit access
-  # entries mapping the platform team's role to `AmazonEKSClusterAdminPolicy` and the
-  # deploy role to a namespace-scoped policy. It is left `true` here because the emulator
-  # has no IAM principals to grant access to, and locking out the only caller would make
-  # the cluster unusable for the rest of the demonstration.
+  # What is still open: `bootstrap_cluster_creator_admin_permissions = true` means
+  # cluster-admin also belongs to whichever principal ran the first apply, which is not
+  # visible in any diff. In a real account this is `false` and the platform team's role
+  # gets an explicit entry with `AmazonEKSClusterAdminPolicy`. It is left `true` here
+  # because the emulator has no IAM principals to grant access to, and locking out the
+  # only caller would make the cluster unusable for the rest of the demonstration.
   access_config {
     authentication_mode                         = "API"
     bootstrap_cluster_creator_admin_permissions = true
@@ -104,6 +101,28 @@ resource "aws_eks_cluster" "this" {
     aws_iam_role_policy_attachment.cluster,
     aws_cloudwatch_log_group.cluster,
   ]
+}
+
+# --- Cluster access ---------------------------------------------------------------
+
+# An access entry authenticates a principal; it grants nothing by itself. No
+# `aws_eks_access_policy_association` here is deliberate — every permission the deploy
+# role has comes from the namespace-scoped Role in k8s/base/rbac.yaml, which is reviewed
+# in this repository. An AmazonEKSClusterAdminPolicy association would be one line and
+# would make the RBAC file decorative.
+#
+# This is what makes the smoke-test NetworkPolicy exception in k8s/base/networkpolicy.yaml
+# real: the exception trusts a pod label, the label can only be set by something that can
+# create pods in `checkout`, and this is the mapping that decides what that is.
+resource "aws_eks_access_entry" "this" {
+  for_each = var.access_entries
+
+  cluster_name      = aws_eks_cluster.this.name
+  principal_arn     = each.key
+  kubernetes_groups = each.value
+  type              = "STANDARD"
+
+  tags = local.tags
 }
 
 # --- Addons -----------------------------------------------------------------------

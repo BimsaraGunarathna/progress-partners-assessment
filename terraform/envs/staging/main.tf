@@ -52,6 +52,10 @@ module "cluster" {
 
   log_retention_days = 30
 
+  access_entries = var.deploy_role_arn == "" ? {} : {
+    (var.deploy_role_arn) = ["pp:deploy"]
+  }
+
   # Pinned to the same versions prod runs. Staging exists to catch an addon upgrade
   # before prod does, which only works if the two are on the same versions to begin with.
   # No vpc-cni — Cilium is the CNI. See the note in terraform/envs/prod/main.tf.

@@ -204,10 +204,12 @@ The honest list. Everything here is a real gap, not a rhetorical one.
    the node role carrying ECR read and SSM, which every pod on the node can use. The
    sample app makes no AWS calls, so there was nothing to scope — but the control the ADR
    describes is not implemented.
-4. **No `aws_eks_access_entry` resources.** `authentication_mode = "API"` is set, which is
-   the prerequisite, but with `bootstrap_cluster_creator_admin_permissions = true` and no
-   entries, cluster-admin belongs to whoever ran the first apply and is not visible in any
-   diff.
+4. **Cluster-admin still belongs to whoever ran the first apply.** Staging and prod now
+   map the deploy role to the `pp:deploy` group with an `aws_eks_access_entry`, and that
+   group's only permissions are the namespace-scoped Role in `k8s/base/rbac.yaml`. But
+   `bootstrap_cluster_creator_admin_permissions = true` remains, so the apply principal
+   is admin and that grant is not visible in any diff. Dev has no access entries at all —
+   the emulator does not implement the API.
 5. **No ingress controller, and no CNI.** `k8s/base/ingress.yaml` describes the path from
    the internet to the Service, but ingress-nginx, cert-manager and external-dns are
    cluster platform components installed outside this repository and not installed

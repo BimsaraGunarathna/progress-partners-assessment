@@ -51,9 +51,16 @@ spec:
     # namespace and would otherwise be denied by default-deny above — the deploy would
     # then fail on its own security controls rather than on anything being wrong.
     #
-    # Scoped to a label rather than opened to the namespace: setting this label requires
-    # create-pod in `checkout`, which only the deploy role has. The pod is `--rm` and
-    # exists for seconds. The alternative — no smoke test — means the pipeline verifies
+    # Scoped to a label rather than opened to the namespace, which is only worth anything
+    # if creating a pod with that label is itself restricted. Two things make that true,
+    # and neither existed when this exception was first written: the `deploy` Role in
+    # rbac.yaml is the only grant of create-pod in this namespace, and the access entry in
+    # terraform/modules/cluster/main.tf is what puts the CD role in the group it is bound
+    # to. Still open: `bootstrap_cluster_creator_admin_permissions = true` leaves the
+    # apply principal as cluster-admin, so "only the deploy role" holds for every identity
+    # except that one. See README.md, known weaknesses.
+    #
+    # The pod is `--rm` and exists for seconds. The alternative — no smoke test — means the pipeline verifies
     # that pods became ready but never that the Service actually routes to them, and a
     # broken selector produces a green deploy and a dead service.
     - from:

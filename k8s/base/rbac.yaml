@@ -1,0 +1,55 @@
+# What the deploy pipeline is allowed to do inside this namespace, and nothing else.
+#
+# This exists because k8s/base/networkpolicy.yaml justifies its smoke-test exception with
+# "setting this label requires create-pod in `checkout`, which only the deploy role has" —
+# and until this file, nothing in the repository made that true. A NetworkPolicy exception
+# scoped to a pod label is only as strong as the control over who can set the label, so
+# the exception was resting on an RBAC rule that did not exist.
+#
+# The pairing with Terraform: `aws_eks_access_entry` maps the deploy IAM role to the
+# `pp:deploy` group (terraform/modules/cluster/main.tf), and the binding below is what
+# gives that group any permission at all. No EKS access policy is associated with the
+# entry, so every permission the pipeline has in this cluster is in the rule list here.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: deploy
+rules:
+  # `kubectl set image` and `kubectl rollout undo` are both patches; `rollout status`
+  # watches. Deployments can be modified but not created or deleted — the pipeline
+  # promotes an image into a Deployment that already exists, and a deploy that can delete
+  # the workload it is deploying can turn a bad rollout into an outage.
+  - apiGroups: [apps]
+    resources: [deployments]
+    verbs: [get, list, watch, patch]
+  # rollout undo reads the previous ReplicaSet to find the revision to return to.
+  - apiGroups: [apps]
+    resources: [replicasets]
+    verbs: [get, list, watch]
+  # The smoke test: `kubectl run --rm -i` creates the pod, attaches to it, reads its
+  # status and deletes it. This is the permission the NetworkPolicy exception depends on.
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [create, delete, get, list, watch]
+  - apiGroups: [""]
+    resources: [pods/log, pods/attach]
+    verbs: [get, create]
+  # Deliberately absent: secrets, configmaps, serviceaccounts, and any verb on
+  # networkpolicies. A pipeline that can edit the NetworkPolicy can grant itself the
+  # access the NetworkPolicy exists to deny, which makes the whole layer decorative.
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: deploy
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: deploy
+subjects:
+  # A group, not a user. The IAM role ARN that CI assumes differs per environment, and a
+  # binding that names one would have to be patched per overlay; the access entry in
+  # Terraform maps whichever ARN that environment uses into this group.
+  - kind: Group
+    name: pp:deploy
+    apiGroup: rbac.authorization.k8s.io
