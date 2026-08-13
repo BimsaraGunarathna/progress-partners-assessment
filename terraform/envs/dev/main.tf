@@ -41,11 +41,17 @@ module "cluster" {
   kubernetes_version = "1.31"
   subnet_ids         = module.network.private_subnet_ids
 
-  # Engineers need kubectl from laptops against a throwaway cluster. Public, but never
-  # open: 203.0.113.0/24 is the RFC 5737 documentation range standing in for a real
-  # office or VPN range. The module rejects 0.0.0.0/0 outright.
-  endpoint_public_access = true
-  public_access_cidrs    = ["203.0.113.0/24"]
+  # Private, as in every other environment. The tempting choice here is a public endpoint
+  # locked to an office CIDR, so engineers get kubectl from a laptop — and the IaC scan
+  # flags it CRITICAL (AWS-0040, AWS-0041), correctly. Least privilege that is relaxed in
+  # dev is least privilege nobody has actually tested, and an office CIDR is still a
+  # public route to a Kubernetes API server.
+  #
+  # Access is `aws ssm start-session` port forwarding instead — the same path prod uses,
+  # exercised daily rather than discovered during an incident. The module still exposes
+  # endpoint_public_access with a validation rejecting 0.0.0.0/0, because a team with a
+  # genuine need should have a guarded way to make that choice explicitly.
+  endpoint_public_access = false
 
   node_instance_types = ["t4g.medium"]
   node_capacity_type  = "SPOT"

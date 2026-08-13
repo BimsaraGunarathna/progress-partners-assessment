@@ -39,3 +39,6 @@ app/bin/
 # OS cruft
 .DS_Store
 Thumbs.db
+
+# Local kubeconfig and scratch state from the Makefile
+.local/

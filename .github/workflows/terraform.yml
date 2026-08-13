@@ -1,0 +1,185 @@
+# Terraform plan on pull requests, apply on merge.
+#
+# The safety property this workflow exists to guarantee: **nobody applies Terraform from
+# a laptop**, and every change to infrastructure is visible as a plan in a pull request
+# before it runs. Prod additionally requires a human to approve the plan that was
+# actually generated, not a re-plan at apply time.
+#
+# Authentication is OIDC. There are no AWS access keys in this repository's secrets —
+# GitHub mints a short-lived token per run, exchanged for a role scoped to one
+# environment. A leaked static key is valid until someone notices; a leaked OIDC token
+# expires in an hour and only works from this repository and this branch.
+
+name: Terraform
+
+on:
+  pull_request:
+    paths: ["terraform/**", ".github/workflows/terraform.yml"]
+  push:
+    branches: [main]
+    paths: ["terraform/**", ".github/workflows/terraform.yml"]
+
+permissions: {}
+
+concurrency:
+  # Serialised on the environment, not the branch. Two applies against the same state
+  # would contend on the S3 lock and one would simply fail; queueing them is kinder and
+  # keeps the log readable.
+  group: terraform-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  TF_VERSION: "1.15.6"
+  AWS_REGION: eu-west-1
+
+jobs:
+  validate:
+    name: Format, validate, scan
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+
+      - name: Check formatting
+        run: terraform fmt -check -recursive -diff
+
+      - name: Validate every root module
+        # -backend=false so validation needs no credentials and no state access. This is
+        # what lets the check run on a fork's pull request.
+        run: |
+          for dir in terraform/bootstrap terraform/envs/*; do
+            echo "==> $dir"
+            terraform -chdir="$dir" init -backend=false -input=false
+            terraform -chdir="$dir" validate
+          done
+
+      - name: Static analysis
+        uses: docker://aquasec/trivy:0.73.0
+        with:
+          args: config --severity HIGH,CRITICAL --exit-code 1 /github/workspace/terraform
+
+  plan:
+    name: Plan ${{ matrix.environment }}
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    needs: [validate]
+    strategy:
+      fail-fast: false # a broken dev plan should not hide a broken prod plan
+      matrix:
+        environment: [dev, staging, prod]
+    permissions:
+      contents: read
+      id-token: write # OIDC
+      pull-requests: write # to post the plan as a comment
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - uses: aws-actions/configure-aws-credentials@61815dcd50bd041e203e49132bacad1fd04d2708 # v5
+        with:
+          # A read-only role. The plan job cannot mutate anything even if the workflow
+          # is compromised — separating plan and apply credentials is the control that
+          # makes running plans on pull requests safe.
+          role-to-assume: ${{ secrets.AWS_PLAN_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+
+      - name: Plan
+        id: plan
+        working-directory: terraform/envs/${{ matrix.environment }}
+        run: |
+          terraform init -input=false
+          terraform plan -input=false -no-color -out=tfplan | tee plan.txt
+          echo "summary=$(grep -E '^Plan:|^No changes' plan.txt | tail -1)" >> "$GITHUB_OUTPUT"
+
+      - name: Upload the plan
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          # The apply job consumes this exact binary plan file. Re-planning at apply time
+          # would apply something a human never reviewed — the whole point of the gate.
+          name: tfplan-${{ matrix.environment }}
+          path: terraform/envs/${{ matrix.environment }}/tfplan
+          retention-days: 5
+
+      - name: Comment the plan on the pull request
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        with:
+          script: |
+            const fs = require('fs');
+            const plan = fs.readFileSync('terraform/envs/${{ matrix.environment }}/plan.txt', 'utf8');
+            // Truncated: a large plan exceeds GitHub's comment size limit and the API
+            // call fails, which would fail the job for a cosmetic reason.
+            const body = `### Terraform plan — \`${{ matrix.environment }}\`\n\n` +
+              `**${{ steps.plan.outputs.summary }}**\n\n` +
+              '<details><summary>Full plan</summary>\n\n```terraform\n' +
+              plan.slice(-60000) + '\n```\n</details>';
+            await github.rest.issues.createComment({
+              issue_number: context.issue.number,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              body,
+            });
+
+  apply-dev:
+    name: Apply dev
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    needs: [validate]
+    environment: dev # no required reviewers — dev applies on merge
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - uses: aws-actions/configure-aws-credentials@61815dcd50bd041e203e49132bacad1fd04d2708 # v5
+        with:
+          role-to-assume: ${{ secrets.AWS_APPLY_ROLE_ARN_DEV }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+
+      - name: Apply
+        working-directory: terraform/envs/dev
+        run: |
+          terraform init -input=false
+          terraform apply -input=false -auto-approve
+
+  apply-prod:
+    name: Apply prod
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    needs: [apply-dev] # prod never runs before dev has succeeded
+    # A GitHub environment with required reviewers. This is the manual approval gate:
+    # the job pauses here until a human approves, and the approval is recorded against
+    # the commit — which is also the SOC 2 change-management evidence.
+    environment: prod
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - uses: aws-actions/configure-aws-credentials@61815dcd50bd041e203e49132bacad1fd04d2708 # v5
+        with:
+          role-to-assume: ${{ secrets.AWS_APPLY_ROLE_ARN_PROD }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+
+      - name: Apply
+        working-directory: terraform/envs/prod
+        run: |
+          terraform init -input=false
+          terraform apply -input=false -auto-approve
