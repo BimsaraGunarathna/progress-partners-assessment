@@ -1,0 +1,64 @@
+# How a request actually reaches this service.
+#
+# The rest of k8s/base describes a pod that is healthy, scaled, and unreachable from
+# outside the cluster. That gap was real: a Service of type ClusterIP behind a
+# default-deny NetworkPolicy has no path from the internet, so "containerized and running
+# on Kubernetes" was only two thirds of the answer.
+#
+# The path is: Route 53 → NLB (provisioned by the ingress controller's Service, type
+# LoadBalancer) → ingress-nginx → this Ingress rule → checkout-api Service → pods.
+#
+# Why ingress-nginx rather than the AWS Load Balancer Controller and an ALB, which is the
+# more obviously "AWS-native" answer:
+#
+#   - The ALB terminates outside the cluster, so pod-level authorisation is a security
+#     group, and a NetworkPolicy cannot select an AWS security group. The ingress rule in
+#     networkpolicy.yaml would have to become an `ipBlock` of the public subnet CIDRs,
+#     which is both weaker and drifts whenever the VPC is resized.
+#   - One ALB per Ingress (without grouping) is a per-rule cost and a per-rule set of
+#     limits; ingress-nginx is one NLB for the whole cluster.
+#   - Against that: the ALB gives WAF, OIDC authentication at the edge and per-target
+#     health checks without running a proxy fleet, and it is the right answer once there
+#     is a WAF requirement or more than one team's traffic to isolate.
+#
+# The controller itself is not in this repository. It is a cluster-wide platform
+# component installed by Helm alongside cert-manager and external-dns, versioned with the
+# cluster rather than with this application — an app repository that installs its own
+# ingress controller fights every other app repository for it. **It is not installed in
+# the local environment either**, so this manifest is validated but unexercised; see
+# README.md, known weaknesses.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: checkout-api
+  annotations:
+    # Terminate TLS at the edge with a cert issued by cert-manager, and refuse plaintext.
+    cert-manager.io/cluster-issuer: letsencrypt-prod
+    nginx.ingress.kubernetes.io/force-ssl-redirect: "true"
+    # Bounded request body. The default is unlimited, which makes a single client's
+    # upload a memory-pressure event for the proxy fleet.
+    nginx.ingress.kubernetes.io/proxy-body-size: 1m
+    # Shorter than the application's own timeouts, so the proxy gives up before the pod
+    # does and the client gets a 504 from one place rather than a hung connection.
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "15"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "15"
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts: [checkout.example.com]
+      secretName: checkout-api-tls
+  rules:
+    - host: checkout.example.com
+      http:
+        paths:
+          # Only the application path is published. /metrics is deliberately absent:
+          # it is served on the same port for scraping inside the cluster, and routing
+          # it here would publish request volumes, route names and error rates to the
+          # internet. An exact-path rule set is what keeps that decision explicit.
+          - path: /api
+            pathType: Prefix
+            backend:
+              service:
+                name: checkout-api
+                port:
+                  name: http

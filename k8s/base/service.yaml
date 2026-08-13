@@ -2,8 +2,15 @@ apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: checkout-api
-  # In a real cluster this carries the EKS Pod Identity association, so the workload gets
-  # its own IAM role rather than inheriting the node's — see ADR-0004 layer 4.
+  # ADR-0004 layer 4 specifies EKS Pod Identity so a workload gets its own IAM role
+  # rather than inheriting the node's. That association is NOT provisioned in this
+  # repository's Terraform — the sample app makes no AWS calls, so there is no role to
+  # attach and building one would have been scaffolding with nothing behind it.
+  #
+  # Stated plainly because the distinction matters: with only the node role in place, any
+  # pod on the node can reach everything the node can (here: ECR pull, SSM, the CNI). The
+  # Terraform change is `aws_eks_pod_identity_association` plus a per-service role; see
+  # the known weaknesses in README.md.
 ---
 apiVersion: v1
 kind: Service
@@ -26,10 +33,15 @@ metadata:
   name: checkout-api
 spec:
   # Voluntary disruptions — node drains, cluster upgrades, Karpenter consolidation — may
-  # never take the service below 2 pods. Without this, a node drain during a cluster
-  # upgrade can evict every replica at once, and the upgrade looks successful while the
-  # service is down.
-  minAvailable: 2
+  # never take out more than a quarter of the fleet at once. Without this, a node drain
+  # during a cluster upgrade can evict every replica at once, and the upgrade looks
+  # successful while the service is down.
+  #
+  # A percentage rather than `minAvailable: 2`, which was the original and was wrong at
+  # the top of the HPA range: at 20 replicas, `minAvailable: 2` permits 18 simultaneous
+  # evictions and the budget is still technically satisfied. A budget that only binds at
+  # minimum scale protects the service exactly when it is under least load.
+  maxUnavailable: 25%
   selector:
     matchLabels:
       app.kubernetes.io/name: checkout-api

@@ -47,11 +47,61 @@ spec:
       ports:
         - port: 8080
           protocol: TCP
+    # The post-deploy smoke test in cd.yml, which runs as a short-lived pod in this
+    # namespace and would otherwise be denied by default-deny above — the deploy would
+    # then fail on its own security controls rather than on anything being wrong.
+    #
+    # Scoped to a label rather than opened to the namespace: setting this label requires
+    # create-pod in `checkout`, which only the deploy role has. The pod is `--rm` and
+    # exists for seconds. The alternative — no smoke test — means the pipeline verifies
+    # that pods became ready but never that the Service actually routes to them, and a
+    # broken selector produces a green deploy and a dead service.
+    - from:
+        - podSelector:
+            matchLabels:
+              checkout.pp/role: smoke-test
+      ports:
+        - port: 8080
+          protocol: TCP
   egress:
     # DNS, and nothing else. This service makes no outbound calls, so its egress
     # allow-list is close to empty — which is the point of writing egress rules at all.
     # A compromised pod here cannot reach the internet, the metadata endpoint, or any
     # other service in the cluster.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+---
+# default-deny covers every pod in the namespace, including the smoke-test pod, so the
+# ingress exception above is only half of what it needs — without matching egress the
+# request never leaves.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: smoke-test
+spec:
+  podSelector:
+    matchLabels:
+      checkout.pp/role: smoke-test
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: checkout-api
+      ports:
+        - port: 8080
+          protocol: TCP
     - to:
         - namespaceSelector:
             matchLabels:

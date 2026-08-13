@@ -68,8 +68,11 @@ spec:
               containerPort: 8080
 
           env:
-            - name: VERSION
-              value: "1.0.0"
+            # No VERSION here on purpose. The Dockerfile bakes it at build time from the
+            # commit SHA, and an env var in the manifest overrides that — so setting it
+            # here pinned every pod to reporting "1.0.0" forever, no matter which digest
+            # was actually deployed. The `set image` in cd.yml changes the image and
+            # nothing else, so the version a pod reports has to come from the image.
             - name: DRAIN_DELAY
               value: "5s"
             - name: SHUTDOWN_TIMEOUT
