@@ -132,7 +132,7 @@ groups:
         labels:
           severity: page
         annotations:
-          summary: "Prometheus cannot scrape {{ $labels.namespace }}/{{ $labels.pod }} , and alerting is blind for it"
+          summary: "Prometheus cannot scrape {{ $labels.namespace }}/{{ $labels.pod }}, and alerting is blind for it"
           runbook_url: "https://github.com/BimsaraGunarathna/progress-partners-assessment/blob/main/docs/runbooks/scrape-target-down.md"
 
       # The total-absence case, and the reason `absent()` exists. Every other alert in

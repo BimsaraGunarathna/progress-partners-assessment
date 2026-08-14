@@ -100,7 +100,7 @@ tests:
               job: kubernetes-pods
               pod: checkout-api-c
             exp_annotations:
-              summary: "Prometheus cannot scrape checkout/checkout-api-c , and alerting is blind for it"
+              summary: "Prometheus cannot scrape checkout/checkout-api-c, and alerting is blind for it"
               runbook_url: "https://github.com/BimsaraGunarathna/progress-partners-assessment/blob/main/docs/runbooks/scrape-target-down.md"
 
   # ---------------------------------------------------------------------------
