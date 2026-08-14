@@ -2,7 +2,7 @@
 #
 # The safety property this workflow exists to guarantee: **nobody applies Terraform from
 # a laptop**, and every change to infrastructure is visible as a plan in a pull request
-# before it runs. Prod additionally requires a human to approve the plan that was
+# before it runs. Prod also requires a human to approve the plan that was
 # actually generated, not a re-plan at apply time.
 #
 # Authentication is OIDC. There are no AWS access keys in this repository's secrets.
@@ -96,8 +96,8 @@ jobs:
         working-directory: terraform/envs/${{ matrix.environment }}
         env:
           # The deploy role is created outside this repository, so its ARN arrives as a
-          # secret rather than as a resource. Unset for dev, which has no access entries;
-          # a missing secret produces an empty string and one fewer entry in the plan,
+          # secret rather than as a resource. Unset for dev, which has no access entries,
+          # so a missing secret produces an empty string and one fewer entry in the plan,
           # which is visible in the PR comment rather than silent.
           TF_VAR_deploy_role_arn: ${{ secrets[format('AWS_DEPLOY_ROLE_ARN_{0}', matrix.environment)] }}
         run: |
@@ -124,7 +124,7 @@ jobs:
             const plan = fs.readFileSync('terraform/envs/${{ matrix.environment }}/plan.txt', 'utf8');
             // Truncated: a large plan exceeds GitHub's comment size limit and the API
             // call fails, which would fail the job for a cosmetic reason.
-            const body = `### Terraform plan — \`${{ matrix.environment }}\`\n\n` +
+            const body = `### Terraform plan: \`${{ matrix.environment }}\`\n\n` +
               `**${{ steps.plan.outputs.summary }}**\n\n` +
               '<details><summary>Full plan</summary>\n\n```terraform\n' +
               plan.slice(-60000) + '\n```\n</details>';

@@ -10,7 +10,7 @@ resources:
   - ../logging
 
 # A strategic-merge patch, not JSON-patch `op` entries. Kustomize merges container env by
-# the `name` key, so each variable below is matched by name — the first draft of this file
+# the `name` key, so each variable below is matched by name. The first draft of this file
 # addressed them by list index (`/env/4/value`), which means inserting one variable in the
 # base silently retargets every patch after it. The failure mode there is a production
 # DaemonSet shipping to the wrong endpoint with the emulator's credentials still attached,

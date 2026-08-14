@@ -12,7 +12,7 @@ resources:
 # rather than embedded as literal blocks in a ConfigMap manifest.
 #
 # That is what makes them testable. `promtool check rules` and `promtool test rules` run
-# against rules/slo.rules.yml in CI — the same bytes that end up in the ConfigMap. Rules
+# against rules/slo.rules.yml in CI, the same bytes that end up in the ConfigMap. Rules
 # pasted inside a YAML string are invisible to every tool that understands Prometheus,
 # which is how an alert that could never fire survived review here.
 #

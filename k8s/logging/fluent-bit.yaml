@@ -1,12 +1,12 @@
-# Fluent Bit as a DaemonSet — the log-shipping tier ADR-0006 designs.
+# Fluent Bit as a DaemonSet, the log-shipping tier ADR-0006 designs.
 #
 # One pod per node tails /var/log/containers, enriches records with pod metadata, and
 # ships them to CloudWatch Logs. The application already emits structured JSON with no
-# PII, so there is nothing to redact in flight — redaction at source, not in the pipe.
+# PII, so there is nothing to redact in flight. Redaction is at source, not in the pipe.
 #
 # Its own namespace, and that is the interesting decision. A node-level log agent needs
-# hostPath mounts and a root uid to read /var/log/pods, which `restricted` forbids —
-# correctly. The first version of this file lived in `monitoring` and PodSecurity refused
+# hostPath mounts and a root uid to read /var/log/pods, which `restricted` correctly
+# forbids. The first version of this file lived in `monitoring` and PodSecurity refused
 # every pod it tried to create. The wrong fix is to drop `monitoring` to `privileged`,
 # which would also un-constrain Prometheus and Alertmanager, the components holding
 # cluster-wide read. The right one is to isolate the exception: one namespace, one
@@ -75,14 +75,14 @@ spec:
     spec:
       serviceAccountName: fluent-bit
       # Root, stated rather than inherited. /var/log/pods is root-owned, so a log agent
-      # that reads it runs as uid 0 — but "runs as root because nobody set anything" and
+      # that reads it runs as uid 0. But "runs as root because nobody set anything" and
       # "runs as root because reading the host's logs requires it" look identical in a
       # manifest, and only one of them was a decision. The container securityContext
       # below is what keeps the blast radius small.
       securityContext:
         runAsUser: 0
         runAsGroup: 0
-      # Ship logs from control-plane nodes too — those are the logs you want most
+      # Ship logs from control-plane nodes too. Those are the logs you want most
       # during an incident.
       tolerations:
         - key: node-role.kubernetes.io/control-plane
@@ -108,11 +108,12 @@ spec:
               value: "4566"
             - name: AWS_LOGS_TLS
               value: "off"
-            # Echo enriched records to stdout locally; logging-prod points this at a tag
-            # nothing emits, which switches it off without a second config file.
+            # Echo enriched records to stdout locally. The logging-prod overlay points
+            # this at a tag nothing emits, which switches it off without a second config
+            # file.
             - name: LOCAL_ECHO_MATCH
               value: kube.*
-            # The emulator accepts any credentials; these are deliberately valueless.
+            # The emulator accepts any credentials, so these are deliberately valueless.
             - name: AWS_ACCESS_KEY_ID
               value: emulator
             - name: AWS_SECRET_ACCESS_KEY
@@ -128,7 +129,7 @@ spec:
             limits: { memory: 128Mi }
           securityContext:
             # Root, read-only: /var/log/pods on the host is root-owned. This is the
-            # standard trade for a node-level log agent — contained by a read-only
+            # standard trade for a node-level log agent, contained by a read-only
             # rootfs, dropped capabilities and no privilege escalation.
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -164,7 +165,7 @@ spec:
     - ports:
         - { protocol: TCP, port: 443 }
         - { protocol: TCP, port: 6443 }
-    # CloudWatch Logs — the emulator locally, AWS endpoints in production. Like the
+    # CloudWatch Logs: the emulator locally, AWS endpoints in production. Like the
     # Alertmanager pager rule, this is the egress that must stay open: a log shipper
     # that cannot egress ships nothing, silently.
     - ports:

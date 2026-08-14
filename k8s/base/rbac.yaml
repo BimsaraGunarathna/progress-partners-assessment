@@ -1,8 +1,8 @@
 # What the deploy pipeline is allowed to do inside this namespace, and nothing else.
 #
 # This exists because k8s/base/networkpolicy.yaml justifies its smoke-test exception with
-# "setting this label requires create-pod in `checkout`, which only the deploy role has" —
-# and until this file, nothing in the repository made that true. A NetworkPolicy exception
+# "setting this label requires create-pod in `checkout`, which only the deploy role has".
+# Until this file, nothing in the repository made that true. A NetworkPolicy exception
 # scoped to a pod label is only as strong as the control over who can set the label, so
 # the exception was resting on an RBAC rule that did not exist.
 #
@@ -15,8 +15,8 @@ kind: Role
 metadata:
   name: deploy
 rules:
-  # `kubectl set image` and `kubectl rollout undo` are both patches; `rollout status`
-  # watches. Deployments can be modified but not created or deleted — the pipeline
+  # `kubectl set image` and `kubectl rollout undo` are both patches. `rollout status`
+  # watches. Deployments can be modified but not created or deleted. The pipeline
   # promotes an image into a Deployment that already exists, and a deploy that can delete
   # the workload it is deploying can turn a bad rollout into an outage.
   - apiGroups: [apps]
@@ -48,7 +48,7 @@ roleRef:
   name: deploy
 subjects:
   # A group, not a user. The IAM role ARN that CI assumes differs per environment, and a
-  # binding that names one would have to be patched per overlay; the access entry in
+  # binding that names one would have to be patched per overlay. The access entry in
   # Terraform maps whichever ARN that environment uses into this group.
   - kind: Group
     name: pp:deploy

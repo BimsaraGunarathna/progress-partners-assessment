@@ -4,7 +4,7 @@ metadata:
   name: checkout
   labels:
     # The NetworkPolicies in other namespaces select on this label, and Kubernetes sets
-    # kubernetes.io/metadata.name automatically — but declaring it makes the dependency
+    # kubernetes.io/metadata.name automatically, but declaring it makes the dependency
     # visible to anyone reading the policy.
     kubernetes.io/metadata.name: checkout
     # Enforce the restricted Pod Security Standard at the namespace level, so a workload

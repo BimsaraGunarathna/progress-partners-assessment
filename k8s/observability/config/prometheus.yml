@@ -3,7 +3,7 @@ global:
   evaluation_interval: 15s
   # Expanded from the pod's environment at startup, which requires
   # --enable-feature=expand-external-labels on the Prometheus process (see
-  # prometheus.yaml). These were literals — `cluster: pp-dev` — in a file that every
+  # prometheus.yaml). These were literals (`cluster: pp-dev`) in a file that every
   # environment shares, so deployed to prod every alert, every remote-write sample and
   # every Alertmanager grouping key would have said `dev`. The variables come from the
   # Deployment, and an overlay patches the Deployment: k8s/observability-prod.
@@ -49,7 +49,7 @@ scrape_configs:
 
   # System metrics: the node's own view, from the kubelet. Task 4 asks for system metrics
   # as well as application ones, and pod-level scraping cannot answer "is the node out of
-  # memory" or "is the disk filling" — the questions that explain why the application
+  # memory" or "is the disk filling", the questions that explain why the application
   # metrics went strange.
   - job_name: kubelet
     kubernetes_sd_configs:
@@ -88,7 +88,7 @@ scrape_configs:
       - source_labels: [__name__]
         action: drop
         regex: container_(network_tcp_usage_total|network_udp_usage_total|tasks_state|memory_failures_total|blkio_device_usage_total)
-      # Pod-less container series are the per-cgroup rollups; the pod-level ones are what
+      # Pod-less container series are the per-cgroup rollups. The pod-level ones are what
       # the alerts and the HPA reason about.
       - source_labels: [__name__, pod]
         action: drop

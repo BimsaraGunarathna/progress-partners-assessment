@@ -16,16 +16,16 @@
 #     networkpolicy.yaml would have to become an `ipBlock` of the public subnet CIDRs,
 #     which is both weaker and drifts whenever the VPC is resized.
 #   - One ALB per Ingress (without grouping) is a per-rule cost and a per-rule set of
-#     limits; ingress-nginx is one NLB for the whole cluster.
+#     limits, and ingress-nginx is one NLB for the whole cluster.
 #   - Against that: the ALB gives WAF, OIDC authentication at the edge and per-target
 #     health checks without running a proxy fleet, and it is the right answer once there
 #     is a WAF requirement or more than one team's traffic to isolate.
 #
 # The controller itself is not in this repository. It is a cluster-wide platform
 # component installed by Helm alongside cert-manager and external-dns, versioned with the
-# cluster rather than with this application — an app repository that installs its own
+# cluster rather than with this application. An app repository that installs its own
 # ingress controller fights every other app repository for it. **It is not installed in
-# the local environment either**, so this manifest is validated but unexercised; see
+# the local environment either**, so this manifest is validated but unexercised. See
 # README.md, known weaknesses.
 apiVersion: networking.k8s.io/v1
 kind: Ingress

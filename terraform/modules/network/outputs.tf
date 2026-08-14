@@ -9,17 +9,17 @@ output "vpc_cidr_block" {
 }
 
 output "public_subnet_ids" {
-  description = "Public subnets — load balancers and NAT gateways only."
+  description = "Public subnets: load balancers and NAT gateways only."
   value       = aws_subnet.public[*].id
 }
 
 output "private_subnet_ids" {
-  description = "Private subnets — cluster nodes and pods."
+  description = "Private subnets: cluster nodes and pods."
   value       = aws_subnet.private[*].id
 }
 
 output "data_subnet_ids" {
-  description = "Data subnets — databases and caches. No route to the internet."
+  description = "Data subnets: databases and caches. No route to the internet."
   value       = aws_subnet.data[*].id
 }
 

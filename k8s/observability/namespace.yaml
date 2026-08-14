@@ -42,7 +42,7 @@ spec:
   ingress:
     # Only from within monitoring. Reaching the Prometheus UI from a laptop is a
     # `kubectl port-forward`, which goes through the API server and is authenticated and
-    # audited — rather than an ingress that is open to whoever finds the hostname.
+    # audited, rather than an ingress that is open to whoever finds the hostname.
     - from:
         - namespaceSelector:
             matchLabels:
@@ -65,7 +65,7 @@ spec:
       ports:
         - { protocol: TCP, port: 9093 }
     # The Kubernetes API, for pod service discovery. Without this egress rule the
-    # scrape config finds nothing and every alert in the file goes quiet — which is
+    # scrape config finds nothing and every alert in the file goes quiet, which is
     # precisely the silent failure NoScrapeTargets exists to catch.
     #
     # 10250 is the kubelet, for the node and cAdvisor jobs. It is deliberately in the
@@ -105,8 +105,8 @@ spec:
         - { protocol: TCP, port: 9093 }
   egress:
     # Outbound to the pager webhook. In production this is PagerDuty over the internet,
-    # so this rule is the one that has to stay open when everything else is locked down —
-    # an alerting system that cannot egress is an alerting system that does not alert.
+    # so this rule is the one that has to stay open when everything else is locked down.
+    # An alerting system that cannot egress is an alerting system that does not alert.
     - ports:
         - { protocol: TCP, port: 443 }
     - to:

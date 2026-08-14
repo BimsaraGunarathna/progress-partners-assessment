@@ -148,7 +148,7 @@ be the whole question. Target is a `checkout-api` pod on :8080.
 | `default` | none | denied, not a listed source | **HTTP 000** |
 | `checkout` | none | denied, default-deny covers same-namespace traffic | **HTTP 000** |
 | `checkout` | `checkout.pp/role=smoke-test` | allowed, explicit policy exception | **HTTP 200** |
-| `monitoring` | `app.kubernetes.io/name=prometheus` | allowed, by the `namespaceSelector` rule | **HTTP 200** |
+| `monitoring` | `app.kubernetes.io/name=prometheus` | allowed by the `namespaceSelector` rule | **HTTP 200** |
 
 The harness was validated before any of this was believed: an identical probe against a
 pod in `default`, where no NetworkPolicy exists at all, returns **HTTP 200**. So a 000 is
@@ -182,8 +182,8 @@ pod in this namespace at all, so it cannot create one carrying the label the pol
 Until this file existed the comment in `networkpolicy.yaml` asserted that property and
 nothing enforced it. The exception was resting on an RBAC rule I had described but never
 written. In a real cluster `pp:deploy` is reached through the `aws_eks_access_entry` in
-`terraform/modules/cluster/main.tf`, and the `--as-group` flag above is how you test the same
-binding without IAM.
+`terraform/modules/cluster/main.tf`, and the `--as-group` flag above is how you test the
+same binding without IAM.
 
 ### Correcting an earlier claim on this page
 
@@ -200,8 +200,8 @@ which admit *any* pod, including one in `default`. All four results were consist
 policy engine behaving exactly as specified, and I read them as an emulator defect because
 I never recorded where the probe was running from.
 
-The overlay has been deleted, because there was nothing to work around. The failure mode is worth
-more than the finding. **A negative result about someone else's software is the one that
-most needs a control**: it is hard to falsify from the outside, and it conveniently
-excuses your own configuration. Comparing two rules is not a controlled experiment if the
-client moved as well.
+The overlay has been deleted, because there was nothing to work around. The failure mode
+is worth more than the finding. **A negative result about someone else's software is the
+one that most needs a control**: it is hard to falsify from the outside, and it
+conveniently excuses your own configuration. Comparing two rules is not a controlled
+experiment if the client moved as well.

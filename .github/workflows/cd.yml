@@ -6,7 +6,7 @@
 # means the thing tested is not the thing shipped.
 #
 # Getting that property right is fiddlier than it looks, and the first version of this
-# file did not have it. It built the image twice — once with `load: true` to scan, then
+# file did not have it. It built the image twice, once with `load: true` to scan, then
 # again with `push: true, provenance: true, sbom: true` to publish. Different exporters
 # produce different manifests, so the digest that was scanned was not the digest that was
 # signed and deployed, while the comment above claimed they were identical. There is one

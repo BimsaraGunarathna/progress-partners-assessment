@@ -10,7 +10,7 @@ resources:
 
 # Same rationale as the Prometheus config: a real file on disk, so `fluent-bit -D` and a
 # human reviewer see the same bytes that run, and the generated name carries a content
-# hash — editing the config rolls the DaemonSet rather than leaving pods on a stale one.
+# hash. Editing the config rolls the DaemonSet rather than leaving pods on a stale one.
 configMapGenerator:
   - name: fluent-bit-config
     namespace: logging

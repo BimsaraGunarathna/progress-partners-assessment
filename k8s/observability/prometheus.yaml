@@ -53,7 +53,7 @@ spec:
         fsGroup: 65534
         # The monitoring namespace enforces the same `restricted` Pod Security Standard
         # as the application namespace, so this is required for the pod to be admitted
-        # at all. It was missing while the namespace was unlabelled — which is the usual
+        # at all. It was missing while the namespace was unlabelled, which is the usual
         # shape of this mistake: the monitoring tier ends up the least constrained thing
         # in a cluster because nobody applies the platform's own rules to it.
         seccompProfile:
@@ -69,7 +69,7 @@ spec:
             # "${CLUSTER}". It is the only reason the two env vars below work.
             - --enable-feature=expand-external-labels
             # 24h locally. In production this is the cost dial, and the reason the
-            # cardinality budget exists — retention multiplies series count into storage.
+            # cardinality budget exists. Retention multiplies series count into storage.
             - --storage.tsdb.retention.time=24h
             # Note what is NOT here: --web.enable-lifecycle. It exposes an unauthenticated
             # POST /-/reload to every pod that can reach this one, which in a default-deny
@@ -78,10 +78,10 @@ spec:
             # (see kustomization.yaml), so changing a rule changes the ConfigMap name and
             # rolls the pod. Reload-on-change without a reload endpoint.
           # The one part of this stack that differs per environment. Base carries dev's
-          # values because base is what runs locally; k8s/observability-prod patches these
-          # two and nothing else. Alerts that arrive labelled with the wrong cluster during an
-          # incident are worse than no labels at all — they send people to the wrong
-          # dashboard while believing they are looking at the right one.
+          # values because base is what runs locally, and k8s/observability-prod patches
+          # these two and nothing else. Alerts that arrive labelled with the wrong cluster
+          # during an incident are worse than no labels at all. They send people to the
+          # wrong dashboard while believing they are looking at the right one.
           env:
             - name: CLUSTER
               value: pp-dev
@@ -118,7 +118,7 @@ spec:
           configMap: { name: prometheus-rules }
         - name: data
           # emptyDir is correct for this demonstration and wrong for production, where
-          # this is a PVC — or, at this scale, remote write to a long-term store so the
+          # this is a PVC, or at this scale a remote write to a long-term store so the
           # local TSDB is only a buffer.
           emptyDir: {}
 ---

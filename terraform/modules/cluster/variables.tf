@@ -4,7 +4,7 @@ variable "name" {
 }
 
 variable "kubernetes_version" {
-  description = "EKS control plane version. Pinned, never floating — an unpinned control plane upgrades itself on AWS's schedule, not ours."
+  description = "EKS control plane version. Pinned, never floating, because an unpinned control plane upgrades itself on AWS's schedule, not ours."
   type        = string
 }
 
@@ -18,8 +18,8 @@ variable "endpoint_public_access" {
     Expose the Kubernetes API to the internet.
 
     true for dev, where engineers need kubectl from laptops and the blast radius is a
-    throwaway cluster. false for prod, where access goes through a bastion-free path —
-    SSM port forwarding or a VPN — and the API server is not internet-reachable at all.
+    throwaway cluster. false for prod, where access goes through a bastion-free path
+    (SSM port forwarding or a VPN) and the API server is not internet-reachable at all.
   EOT
   type        = bool
   default     = false
@@ -92,7 +92,7 @@ variable "access_entries" {
     IAM principals allowed to authenticate to the cluster, as principal ARN =>
     Kubernetes groups. The groups are meaningless on their own: authorisation comes
     from the Role/RoleBinding that names them, in k8s/base/rbac.yaml. That is the
-    point — no AmazonEKSClusterAdminPolicy association, so the pipeline's permissions
+    point, with no AmazonEKSClusterAdminPolicy association, so the pipeline's permissions
     are reviewable as Kubernetes RBAC in this repository rather than as an AWS managed
     policy nobody reads.
 

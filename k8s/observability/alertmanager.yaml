@@ -26,7 +26,7 @@ data:
           repeat_interval: 1h
 
     inhibit_rules:
-      # If we cannot scrape a target, its SLO alerts are meaningless — suppress them so
+      # If we cannot scrape a target, its SLO alerts are meaningless. Suppress them so
       # the responder gets one actionable page instead of five derived ones.
       - source_matchers: [alertname="ScrapeTargetDown"]
         target_matchers: [severity="page"]
@@ -36,7 +36,7 @@ data:
       - name: pager
         webhook_configs:
           # Placeholder. In production this is PagerDuty or Opsgenie, with the routing
-          # key from a Kubernetes Secret sourced from AWS Secrets Manager — never in a
+          # key from a Kubernetes Secret sourced from AWS Secrets Manager, never in a
           # ConfigMap, which is what this file is.
           - url: http://pager.example.invalid/hook
             send_resolved: true

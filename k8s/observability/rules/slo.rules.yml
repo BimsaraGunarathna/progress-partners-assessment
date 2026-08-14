@@ -33,8 +33,8 @@ groups:
           clamp_min(sum by (namespace) (rate(http_requests_total[6h])), 0.001)
 
   # clamp_min avoids a division by zero when there is no traffic. Without it the
-  # ratio is NaN at 3am on a quiet service, and NaN comparisons silently never fire —
-  # an alert that is broken in exactly the way you cannot see.
+  # ratio is NaN at 3am on a quiet service, and NaN comparisons silently never fire.
+  # That is an alert broken in exactly the way you cannot see.
   #
   # Note the limit of that guard, since it is easy to over-claim: clamp_min saves the
   # case where the counter exists and its rate is zero. It does nothing for the case
@@ -47,7 +47,7 @@ groups:
       #
       # Burn rate 14.4x means the entire 30-day budget is gone in ~2 days. The short
       # second window (5m) is what stops a spike that already ended from paging ten
-      # minutes later — both windows must be burning for the alert to fire.
+      # minutes later. Both windows must be burning for the alert to fire.
       - alert: ErrorBudgetBurnFast
         expr: |
           job:http_error_ratio:rate1h > (14.4 * 0.001)
@@ -57,7 +57,7 @@ groups:
         labels:
           severity: page
         annotations:
-          summary: "Error budget burning at 14.4x — 2 days to exhaustion"
+          summary: "Error budget burning at 14.4x, 2 days to exhaustion"
           description: "1h error ratio {{ $value | humanizePercentage }} against a 0.1% budget."
           runbook_url: "https://github.com/BimsaraGunarathna/progress-partners-assessment/blob/main/docs/runbooks/error-budget-burn.md"
 
@@ -75,7 +75,7 @@ groups:
 
       # Latency objective from ADR-0006: p99 under 200ms. Note this reads the
       # histogram the application exposes, whose buckets deliberately straddle
-      # 0.2 — a histogram without a bucket boundary near the objective cannot
+      # 0.2. A histogram without a bucket boundary near the objective cannot
       # answer whether the objective was met.
       - alert: LatencyObjectiveBreached
         expr: |
@@ -96,7 +96,7 @@ groups:
       # affected, the burn-rate alerts above would fire, and those page.
       #
       # `or on() vector(0)` is load-bearing and was a real bug here. `count()` over a
-      # vector that matches nothing returns an EMPTY vector, not 0 — so when every pod
+      # vector that matches nothing returns an EMPTY vector, not 0, so when every pod
       # disappears, `count(...) < 3` has nothing to compare and the alert that exists to
       # catch missing replicas goes silent in the one case where all of them are missing.
       # The fallback substitutes 0 so the comparison still evaluates. There is a unit
@@ -124,7 +124,7 @@ groups:
       #
       # This catches a target that exists but cannot be scraped (up == 0). It cannot
       # catch a target that has left service discovery, because then there is no `up`
-      # series to be 0 — that is NoScrapeTargets below. The two are separate alerts
+      # series to be 0. That is NoScrapeTargets below. The two are separate alerts
       # because they are separate failures: one is a sick pod, the other is no pods.
       - alert: ScrapeTargetDown
         expr: up{job="kubernetes-pods"} == 0
@@ -132,11 +132,11 @@ groups:
         labels:
           severity: page
         annotations:
-          summary: "Prometheus cannot scrape {{ $labels.namespace }}/{{ $labels.pod }} — alerting is blind for it"
+          summary: "Prometheus cannot scrape {{ $labels.namespace }}/{{ $labels.pod }} , and alerting is blind for it"
           runbook_url: "https://github.com/BimsaraGunarathna/progress-partners-assessment/blob/main/docs/runbooks/scrape-target-down.md"
 
       # The total-absence case, and the reason `absent()` exists. Every other alert in
-      # this file is computed from series produced by these targets; when the targets
+      # this file is computed from series produced by these targets. When the targets
       # are gone, all of those expressions are empty and every one of them goes quiet
       # together. Silence is the most dangerous alerting state there is, because it is
       # byte-for-byte identical to "healthy".
@@ -150,5 +150,5 @@ groups:
           severity: page
           namespace: checkout
         annotations:
-          summary: "No checkout-api scrape targets exist at all — the service may be entirely gone"
+          summary: "No checkout-api scrape targets exist at all, so the service may be entirely gone"
           runbook_url: "https://github.com/BimsaraGunarathna/progress-partners-assessment/blob/main/docs/runbooks/scrape-target-down.md"

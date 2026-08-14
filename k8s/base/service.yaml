@@ -4,12 +4,12 @@ metadata:
   name: checkout-api
   # ADR-0004 layer 4 specifies EKS Pod Identity so a workload gets its own IAM role
   # rather than inheriting the node's. That association is NOT provisioned in this
-  # repository's Terraform — the sample app makes no AWS calls, so there is no role to
+  # repository's Terraform. The sample app makes no AWS calls, so there is no role to
   # attach and building one would have been scaffolding with nothing behind it.
   #
   # Stated plainly because the distinction matters: with only the node role in place, any
   # pod on the node can reach everything the node can (here: ECR pull, SSM, the CNI). The
-  # Terraform change is `aws_eks_pod_identity_association` plus a per-service role; see
+  # Terraform change is `aws_eks_pod_identity_association` plus a per-service role. See
   # the known weaknesses in README.md.
 ---
 apiVersion: v1
@@ -32,7 +32,7 @@ kind: PodDisruptionBudget
 metadata:
   name: checkout-api
 spec:
-  # Voluntary disruptions — node drains, cluster upgrades, Karpenter consolidation — may
+  # Voluntary disruptions (node drains, cluster upgrades, Karpenter consolidation) may
   # never take out more than a quarter of the fleet at once. Without this, a node drain
   # during a cluster upgrade can evict every replica at once, and the upgrade looks
   # successful while the service is down.

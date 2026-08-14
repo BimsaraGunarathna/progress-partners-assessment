@@ -4,7 +4,7 @@ variable "name" {
 }
 
 variable "cidr_block" {
-  description = "VPC CIDR. Carved into /22s per tier per AZ — see ADR-0004. Pods are on Cilium's overlay pool, not here."
+  description = "VPC CIDR. Carved into /22s per tier per AZ, see ADR-0004. Pods are on Cilium's overlay pool, not here."
   type        = string
 
   validation {
@@ -19,7 +19,7 @@ variable "availability_zones" {
 
   validation {
     condition     = length(var.availability_zones) >= 2
-    error_message = "At least two AZs are required — an ALB will not provision in one."
+    error_message = "At least two AZs are required, because an ALB will not provision in one."
   }
 }
 
@@ -43,7 +43,7 @@ variable "enable_interface_endpoints" {
     Interface VPC endpoints for ECR, KMS, Secrets Manager, STS and CloudWatch Logs.
 
     Security: traffic to those APIs never leaves the AWS network.
-    Cost: ~$7.50/month each per AZ, offset because ECR image pulls stop crossing NAT —
+    Cost: ~$7.50/month each per AZ, offset because ECR image pulls stop crossing NAT,
     and image pulls dominate NAT data-processing charges on a Kubernetes cluster.
   EOT
   type        = bool
