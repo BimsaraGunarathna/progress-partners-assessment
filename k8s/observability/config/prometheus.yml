@@ -47,6 +47,53 @@ scrape_configs:
       # deploy. ADR-0006's cardinality budget is enforced at ingestion, not only in
       # the application.
 
+  # System metrics: the node's own view, from the kubelet. Task 4 asks for system metrics
+  # as well as application ones, and pod-level scraping cannot answer "is the node out of
+  # memory" or "is the disk filling" — the questions that explain why the application
+  # metrics went strange.
+  - job_name: kubelet
+    kubernetes_sd_configs:
+      - role: node
+    scheme: https
+    authorization:
+      credentials_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+    tls_config:
+      # The kubelet serves a certificate signed for the node's own name by the cluster CA,
+      # which the CA bundle below cannot verify. Verifying the CA and skipping the hostname
+      # would be the better trade, but Prometheus has no such switch here.
+      ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+      insecure_skip_verify: true
+    relabel_configs:
+      - source_labels: [__meta_kubernetes_node_name]
+        target_label: node
+
+  # Per-container CPU, memory, network and filesystem, from cAdvisor inside the kubelet.
+  - job_name: cadvisor
+    kubernetes_sd_configs:
+      - role: node
+    scheme: https
+    metrics_path: /metrics/cadvisor
+    authorization:
+      credentials_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+    tls_config:
+      ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+      insecure_skip_verify: true
+    relabel_configs:
+      - source_labels: [__meta_kubernetes_node_name]
+        target_label: node
+    metric_relabel_configs:
+      # cAdvisor is the single largest cardinality source in a default install: a series
+      # per container per interface per filesystem device, and the ones dropped here are
+      # the ones nothing alerts on. ADR-0006's budget is a number to enforce, not admire.
+      - source_labels: [__name__]
+        action: drop
+        regex: container_(network_tcp_usage_total|network_udp_usage_total|tasks_state|memory_failures_total|blkio_device_usage_total)
+      # Pod-less container series are the per-cgroup rollups; the pod-level ones are what
+      # the alerts and the HPA reason about.
+      - source_labels: [__name__, pod]
+        action: drop
+        regex: container_.*;
+
   - job_name: prometheus
     static_configs:
       - targets: ["localhost:9090"]

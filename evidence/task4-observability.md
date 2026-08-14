@@ -15,7 +15,30 @@ kubernetes-pods  checkout-api-f7f9f89dc-ssgp4  health=up
 prometheus       -                              health=up
 ```
 
-Discovery is **opt-in** by pod annotation. Scraping everything by default is how a
+System metrics come from the kubelet, on two jobs the first version of this config did not
+have at all — it scraped annotated pods and Prometheus itself, which is application
+metrics only, and the task asks for both:
+
+```
+$ curl -s localhost:9090/api/v1/targets?state=active | jq -r '.data.activeTargets[] | "\(.labels.job) \(.health)"'
+cadvisor          up
+kubelet           up
+kubernetes-pods   up   (x3)
+prometheus        up
+
+$ curl -s --get localhost:9090/api/v1/query --data-urlencode 'query=sum(rate(container_cpu_usage_seconds_total[5m]))'
+0.003744661722938841
+
+$ curl -s --get localhost:9090/api/v1/query --data-urlencode 'query=count(kubelet_running_pods)'
+1
+```
+
+cAdvisor is the largest cardinality source in a default install, so the job drops the
+series nothing alerts on — per-interface TCP/UDP counters, per-device blkio, task states —
+and the per-cgroup rollups that duplicate the pod-level ones. A budget that is only stated
+in an ADR is not a budget.
+
+Discovery for application pods is **opt-in** by annotation. Scraping everything by default is how a
 monitoring bill quietly becomes a top-five line item — and how a database's 40,000 series
 end up in a system nobody sized for them.
 

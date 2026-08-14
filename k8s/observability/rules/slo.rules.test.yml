@@ -142,3 +142,81 @@ tests:
       - eval_time: 70m
         alertname: ErrorBudgetBurnFast
         exp_alerts: []
+
+  # ---------------------------------------------------------------------------
+  # ErrorBudgetBurnSlow. The slow burn is the one that gets skipped, because it
+  # looks like the fast burn with different numbers. It is not: it requires BOTH
+  # the 6h and the 30m windows over 0.6%, so a long-settled incident whose 6h
+  # average is still elevated does not keep paging after recovery.
+  # ---------------------------------------------------------------------------
+  - interval: 1m
+    name: a sustained 1% error rate pages at the 6x burn rate
+    input_series:
+      # 1% of requests failing: ten times the 0.1% budget, comfortably over the
+      # 6x threshold on both windows once they have filled.
+      - series: 'http_requests_total{status="5xx", namespace="checkout", route="/api/checkout"}'
+        values: "0+1x420"
+      - series: 'http_requests_total{status="2xx", namespace="checkout", route="/api/checkout"}'
+        values: "0+99x420"
+    alert_rule_test:
+      # The condition goes true as soon as the rates compute, so the only quiet
+      # window is before `for: 15m` elapses. Asserting it here rather than at a
+      # comfortable-looking 20m, which fires — the first draft of this test claimed
+      # otherwise and promtool disagreed.
+      - eval_time: 10m
+        alertname: ErrorBudgetBurnSlow
+        exp_alerts: []
+      # By 7h both windows are full and the condition has held well past `for`.
+      - eval_time: 7h
+        alertname: ErrorBudgetBurnSlow
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              namespace: checkout
+            exp_annotations:
+              summary: "Error budget burning at 6x"
+              runbook_url: "https://github.com/BimsaraGunarathna/progress-partners-assessment/blob/main/docs/runbooks/error-budget-burn.md"
+
+  # ---------------------------------------------------------------------------
+  # LatencyObjectiveBreached. The easiest rule in the file to get wrong:
+  # histogram_quantile needs `le` in the by() clause, and buckets are cumulative.
+  # A test that only asserts "it fires" would pass against a broken grouping, so
+  # the quiet case below uses the same series shape with fast requests.
+  # ---------------------------------------------------------------------------
+  - interval: 1m
+    name: p99 above 200ms pages, and a fast service stays quiet
+    input_series:
+      # Cumulative buckets. Everything lands in the 0.5 bucket and above, so the
+      # 99th percentile sits above the 0.2 objective.
+      - series: 'http_request_duration_seconds_bucket{le="0.1", namespace="checkout", route="/api/checkout"}'
+        values: "0+0x60"
+      - series: 'http_request_duration_seconds_bucket{le="0.2", namespace="checkout", route="/api/checkout"}'
+        values: "0+0x60"
+      - series: 'http_request_duration_seconds_bucket{le="0.5", namespace="checkout", route="/api/checkout"}'
+        values: "0+10x60"
+      - series: 'http_request_duration_seconds_bucket{le="+Inf", namespace="checkout", route="/api/checkout"}'
+        values: "0+10x60"
+      # A second route, fast: every request inside 100ms. It must not appear in
+      # the alert, which is what proves the grouping keeps routes separate.
+      - series: 'http_request_duration_seconds_bucket{le="0.1", namespace="checkout", route="/healthz"}'
+        values: "0+10x60"
+      - series: 'http_request_duration_seconds_bucket{le="0.2", namespace="checkout", route="/healthz"}'
+        values: "0+10x60"
+      - series: 'http_request_duration_seconds_bucket{le="0.5", namespace="checkout", route="/healthz"}'
+        values: "0+10x60"
+      - series: 'http_request_duration_seconds_bucket{le="+Inf", namespace="checkout", route="/healthz"}'
+        values: "0+10x60"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: LatencyObjectiveBreached
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: LatencyObjectiveBreached
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              namespace: checkout
+              route: /api/checkout
+            exp_annotations:
+              summary: "p99 latency above the 200ms objective on /api/checkout"
+              runbook_url: "https://github.com/BimsaraGunarathna/progress-partners-assessment/blob/main/docs/runbooks/latency-objective.md"

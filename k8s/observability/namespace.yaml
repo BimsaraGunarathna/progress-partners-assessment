@@ -67,9 +67,15 @@ spec:
     # The Kubernetes API, for pod service discovery. Without this egress rule the
     # scrape config finds nothing and every alert in the file goes quiet — which is
     # precisely the silent failure NoScrapeTargets exists to catch.
+    #
+    # 10250 is the kubelet, for the node and cAdvisor jobs. It is deliberately in the
+    # same rule: discovering nodes without being able to scrape them produces targets
+    # that are permanently down, which reads as a broken cluster rather than a missing
+    # firewall rule.
     - ports:
         - { protocol: TCP, port: 443 }
         - { protocol: TCP, port: 6443 }
+        - { protocol: TCP, port: 10250 }
     # DNS.
     - to:
         - namespaceSelector: {}
