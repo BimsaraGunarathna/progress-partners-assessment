@@ -186,6 +186,10 @@ jobs:
           # The prod overlay too. An overlay nothing renders is an overlay that breaks
           # the first time someone needs it, which is the day they deploy to prod.
           kubectl kustomize k8s/observability-prod | ./kubeconform -strict -summary -
+          kubectl kustomize k8s/logging | ./kubeconform -strict -summary -
+          # logging-prod is the overlay that strips the emulator's credentials and turns
+          # TLS on. An overlay nothing renders is one that breaks the day it is needed.
+          kubectl kustomize k8s/logging-prod | ./kubeconform -strict -summary -
 
       # The gate that would have caught both alerting bugs found in review: `promtool`
       # parses every expression and the unit tests assert what each alert does on a given
