@@ -181,6 +181,7 @@ the traffic it protects.** Nine endpoints per environment is the right answer at
 | Kubernetes secrets encrypted in etcd with a customer-managed key | `modules/cluster` |
 | Non-root, read-only rootfs, all capabilities dropped, seccomp | `k8s/base/deployment.yaml` |
 | Namespace enforces the `restricted` Pod Security Standard | `k8s/base/namespace.yaml` |
+| The one workload that cannot meet `restricted` — the node log agent — is isolated in its own namespace rather than relaxing a shared one | `k8s/logging/fluent-bit.yaml` |
 | Default-deny NetworkPolicy, egress allow-listed | `k8s/base/networkpolicy.yaml` |
 | Prometheus RBAC is read-only and narrow, not cluster-admin | `k8s/observability` |
 
@@ -280,7 +281,7 @@ honest reason to keep the section: the pattern did not stop once it had been nam
 ```
 ├── app/                      Go service, Dockerfile, tests
 ├── terraform/
-│   ├── bootstrap/            state backend — run once, local state, documented
+│   ├── bootstrap/            state backend + the shared ECR registry — run once
 │   ├── modules/              network · cluster · ecr
 │   └── envs/{dev,staging,prod}
 ├── k8s/
