@@ -223,8 +223,9 @@ The honest list. Everything here is a real gap, not a rhetorical one.
    this code provisions has no pod networking until the platform layer lands. The local
    k3s cluster the evidence runs on uses flannel, which is why the NetworkPolicy results
    in [task2](evidence/task2-container.md) are k3s's enforcement and not Cilium's.
-6. **Only `dev` was applied.** `staging` and `prod` are plan-validated (54 and 66
-   resources, re-planned after the CNI change) and have never been stood up.
+6. **Only `dev` was applied.** `staging` and `prod` are plan-validated (52 and 64
+   resources, re-planned after the CNI change and the ECR move) and have never been
+   stood up.
 7. **A second `plan` on applied dev is not clean** — an emulator fidelity gap in returned
    tags and `flow_log.iam_role_arn`, diagnosed and documented in
    [task1](evidence/task1-infrastructure.md).
@@ -236,7 +237,9 @@ The honest list. Everything here is a real gap, not a rhetorical one.
    implemented; it needs a stateful collector tier.
 10. **No Grafana and no kube-state-metrics**, so there are no dashboards, and `up` has to
     stand in for pod readiness — which cannot distinguish "not ready" from "not scraped".
-    In production this is `kube-prometheus-stack`.
+    The kubelet and cAdvisor jobs cover node and container metrics; kube-state-metrics is
+    what would add object-level state (desired vs ready replicas, and so on). In
+    production this is `kube-prometheus-stack`.
 11. **Single-region.** Multi-region is not addressed anywhere, including in the ADRs.
 12. **The sample application is mine.** The assessment's app was not attached; Ayham Black
     confirmed on 13 Aug 2026 that any relevant application is acceptable. It is
