@@ -84,6 +84,17 @@ observability: ## Install Prometheus, Alertmanager and the alert rules
 	KUBECONFIG=$(KUBECONFIG_PATH) kubectl apply -k k8s/observability
 	KUBECONFIG=$(KUBECONFIG_PATH) kubectl -n monitoring rollout status deployment/prometheus --timeout=5m
 
+.PHONY: logging
+logging: ## Install Fluent Bit, shipping container logs to CloudWatch Logs
+	KUBECONFIG=$(KUBECONFIG_PATH) kubectl apply -k k8s/logging
+	# The emulator's bridge IP is not stable across docker restarts, so the manifest's
+	# default is corrected here from a live inspect — the one deploy-time value the
+	# manifests cannot know. On real AWS this step disappears with the variable itself;
+	# k8s/logging-prod sets the real endpoint and drops the placeholder credentials.
+	KUBECONFIG=$(KUBECONFIG_PATH) kubectl -n logging set env daemonset/fluent-bit \
+		AWS_LOGS_HOST=$$(docker inspect pp-floci --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}')
+	KUBECONFIG=$(KUBECONFIG_PATH) kubectl -n logging rollout status daemonset/fluent-bit --timeout=5m
+
 # --- verification -----------------------------------------------------------------
 
 .PHONY: test
@@ -147,6 +158,8 @@ manifests: ## Render every kustomization, so a broken overlay fails here and not
 	kubectl kustomize k8s/base >/dev/null
 	kubectl kustomize k8s/observability >/dev/null
 	kubectl kustomize k8s/observability-prod >/dev/null
+	kubectl kustomize k8s/logging >/dev/null
+	kubectl kustomize k8s/logging-prod >/dev/null
 	@echo "manifests render"
 
 .PHONY: tidy
@@ -172,7 +185,7 @@ verify: fmt validate tidy test rules manifests secrets scan ## Every offline gat
 # --- lifecycle --------------------------------------------------------------------
 
 .PHONY: all
-all: up bootstrap dev kubeconfig deploy observability ## Full estate from nothing
+all: up bootstrap dev kubeconfig deploy observability logging ## Full estate from nothing
 
 .PHONY: destroy
 destroy: ## Tear down the estate

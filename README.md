@@ -7,7 +7,7 @@ migration scenario.
 The brief as issued is in [`ASSESSMENT.md`](ASSESSMENT.md).
 
 ```bash
-make all       # emulator → state backend → dev environment → app → monitoring
+make all       # emulator → state backend → dev environment → app → monitoring → logs
 make verify    # every offline CI gate: fmt validate tidy test rules manifests secrets scan
 make destroy   # tear it all down
 ```
@@ -70,7 +70,7 @@ in dev — apply, capture the same evidence, and destroy it. The gap is in what 
 | 1 — Multi-environment infrastructure | [`terraform/`](terraform/) | [dev applied, 53 resources at the time; state locking proven enforced](evidence/task1-infrastructure.md) |
 | 2 — Containerization | [`app/`](app/), [`k8s/`](k8s/) | [20.8MB distroless image; 14,680 requests through a rolling restart, zero failures](evidence/task2-container.md) |
 | 3 — CI/CD | [`.github/workflows/`](.github/workflows/) | [OIDC, immutable pins verified upstream, scan gates, signed images](evidence/task3-pipeline.md) |
-| 4 — Observability | [`k8s/observability/`](k8s/observability/), [`docs/runbooks/`](docs/runbooks/) | [the service killed outright; both alerts fired and split across receivers](evidence/task4-observability.md) |
+| 4 — Observability | [`k8s/observability/`](k8s/observability/), [`k8s/logging/`](k8s/logging/), [`docs/runbooks/`](docs/runbooks/) | [the service killed outright; both alerts fired and split across receivers](evidence/task4-observability.md); [logs tailed and enriched, CloudWatch leg blocked by the emulator](evidence/task4-observability.md#logs--fluent-bit-to-cloudwatch-logs) |
 | 5 — Architecture & ADRs | [`docs/adr/`](docs/adr/), [`docs/architecture.md`](docs/architecture.md) | Six ADRs with capacity arithmetic |
 
 ---
@@ -227,8 +227,10 @@ The honest list. Everything here is a real gap, not a rhetorical one.
 7. **A second `plan` on applied dev is not clean** — an emulator fidelity gap in returned
    tags and `flow_log.iam_role_arn`, diagnosed and documented in
    [task1](evidence/task1-infrastructure.md).
-8. **No logs pipeline.** Fluent Bit → CloudWatch is designed, not built. First thing I
-   would add back.
+8. **The CloudWatch leg of log shipping is unverified.** Fluent Bit runs, tails and
+   enriches records; its AWS output plugin always speaks TLS and the emulator serves
+   plaintext only, so nothing reaches a log group here. Detailed in
+   [task4](evidence/task4-observability.md#where-this-stops-against-the-emulator--and-it-does-stop).
 9. **No traces.** OpenTelemetry with tail-based sampling is specified in ADR-0006 and not
    implemented; it needs a stateful collector tier.
 10. **No Grafana and no kube-state-metrics**, so there are no dashboards, and `up` has to
@@ -282,7 +284,10 @@ honest reason to keep the section: the pattern did not stop once it had been nam
 │   ├── observability/        Prometheus, Alertmanager
 │   │   ├── config/           prometheus.yml — a real file, not a YAML string
 │   │   └── rules/            alert rules + promtool unit tests
-│   └── observability-prod/   overlay: the two labels that differ per environment
+│   ├── observability-prod/   overlay: the two labels that differ per environment
+│   ├── logging/              Fluent Bit DaemonSet → CloudWatch Logs
+│   │   └── config/           fluent-bit.conf — a real file, not a YAML string
+│   └── logging-prod/         overlay: real endpoint, TLS on, no static credentials
 ├── scripts/                  check-runbooks.sh — a CI gate, not a helper
 ├── .github/workflows/        ci · terraform · cd
 ├── docs/

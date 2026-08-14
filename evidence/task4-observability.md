@@ -225,17 +225,85 @@ The failure this prevents is specific: an alert that reaches the right people ca
 wrong cluster name sends them to the wrong dashboard, and they trust it because it came
 from the alerting system.
 
+## Logs — Fluent Bit to CloudWatch Logs
+
+A DaemonSet in its own `logging` namespace tails every container on the node, enriches
+each record with pod metadata from the API server, and ships to CloudWatch Logs.
+
+```
+$ kubectl -n logging get ds fluent-bit
+NAME         DESIRED   CURRENT   READY   UP-TO-DATE   AVAILABLE
+fluent-bit   1         1         1       1            1
+
+$ kubectl -n logging logs ds/fluent-bit | grep '"kubernetes"' | head -1
+{"date":1786689340.383895,"time":"2026-08-14T06:35:40.383895388Z","stream":"stdout",
+ "log":"[WARNING] No files matching import glob pattern: /etc/coredns/custom/*.override",
+ "kubernetes":{"pod_name":"coredns-7896679cc-4lv7p","namespace_name":"kube-system",
+ "pod_id":"81f2283e-...","labels":{"k8s-app":"kube-dns",...},"host":"9c694fa640c8",...}}
+```
+
+The record above is the whole pipeline in one line: tailed from
+`/var/log/containers`, CRI-parsed into `time`/`stream`/`log`, then labelled with the
+namespace, pod and workload labels it came from. Grepping logs by service is what that
+enrichment buys, and it is the reason the DaemonSet holds a read-only ClusterRole on pods
+and namespaces and nothing else.
+
+### Its own namespace, and why that is not laziness
+
+`monitoring` enforces the `restricted` Pod Security Standard, and a node log agent cannot
+satisfy it: reading `/var/log/pods` needs hostPath mounts and uid 0. The first version of
+this DaemonSet lived in `monitoring` and PodSecurity refused every pod it created —
+
+```
+Error creating: pods "fluent-bit-zb5sw" is forbidden: violates PodSecurity
+"restricted:latest": restricted volume types (volumes "varlog", "pods" use restricted
+volume type "hostPath"), runAsNonRoot != true
+```
+
+The cheap fix is to relax `monitoring` to `privileged`, which would also un-constrain
+Prometheus and Alertmanager — the two components holding cluster-wide read. Instead the
+exception is the size of the thing that needs it: one namespace, one workload,
+`privileged` enforced there and nowhere else, `audit` and `warn` left at `restricted` so
+the namespace keeps reporting what it violates. The container is still
+`allowPrivilegeEscalation: false`, read-only rootfs, all capabilities dropped, and uid 0
+is written down rather than inherited — trivy's KSV-0118 flagged the implicit version and
+`make scan` failed until it was explicit.
+
+Two details that are only obvious after they bite: `exclude_path` on the agent's own logs,
+without which one shipped record produces a log line that is tailed and shipped again —
+an unbounded bill that starts exactly when the agent is already logging errors — and a
+position database on a hostPath, so a restart resumes instead of re-shipping every file.
+
+### Where this stops against the emulator — and it does stop
+
+**The CloudWatch leg does not complete locally.** Fluent Bit's AWS output plugins always
+speak TLS; `tls off` is accepted and ignored. The emulator serves plaintext on 4566 and
+no TLS listener, so the flush fails:
+
+```
+[error] [tls] error: unexpected EOF
+[error] [output:cloudwatch_logs] Failed to create log stream
+```
+
+So `/pp/dev/containers` does not appear in `aws logs describe-log-groups`, and I am not
+going to claim it does. What is verified here is everything up to the wire — tail, CRI
+parse, metadata enrichment, the retry and buffering behaviour — via a stdout output whose
+match tag is a variable. `k8s/logging-prod` points that variable at a tag nothing emits,
+which switches the echo off, sets `tls on` against `logs.eu-west-1.amazonaws.com:443`,
+and drops the emulator's placeholder credentials entirely, because on EKS those come from
+Pod Identity:
+
+```
+$ kubectl kustomize k8s/logging-prod | grep -c AWS_ACCESS_KEY_ID
+0
+```
+
 ## What is deliberately not here
 
 - **Grafana.** Dashboards are for exploring an incident; alerts are what start one. With a
   fixed time budget, a demonstrably firing alert chain is worth more than a dashboard
   screenshot. In production this is `kube-prometheus-stack`, which brings Grafana and
   kube-state-metrics with it.
-- **Logs to CloudWatch.** The design is Fluent Bit as a DaemonSet shipping structured JSON
-  to CloudWatch Logs, which the emulator does support. The application already logs
-  structured JSON with no PII, per
-  [ADR-0006](../docs/adr/0006-observability-at-scale.md); the shipping tier was cut for
-  time and is the first thing I would add back.
 - **Traces.** OpenTelemetry with tail-based sampling is designed in ADR-0006 and not built.
   It needs a stateful collector tier to buffer spans until a trace completes, which is more
   than this scope justified.

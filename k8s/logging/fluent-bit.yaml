@@ -1,0 +1,180 @@
+# Fluent Bit as a DaemonSet — the log-shipping tier ADR-0006 designs.
+#
+# One pod per node tails /var/log/containers, enriches records with pod metadata, and
+# ships them to CloudWatch Logs. The application already emits structured JSON with no
+# PII, so there is nothing to redact in flight — redaction at source, not in the pipe.
+#
+# Its own namespace, and that is the interesting decision. A node-level log agent needs
+# hostPath mounts and a root uid to read /var/log/pods, which `restricted` forbids —
+# correctly. The first version of this file lived in `monitoring` and PodSecurity refused
+# every pod it tried to create. The wrong fix is to drop `monitoring` to `privileged`,
+# which would also un-constrain Prometheus and Alertmanager, the components holding
+# cluster-wide read. The right one is to isolate the exception: one namespace, one
+# workload, `privileged` enforced there and nowhere else, with the container still
+# locked down by no-privilege-escalation, a read-only rootfs and all capabilities
+# dropped. The exception is the size of the thing that needs it.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: logging
+  labels:
+    kubernetes.io/metadata.name: logging
+    pod-security.kubernetes.io/enforce: privileged
+    pod-security.kubernetes.io/enforce-version: latest
+    # Audit and warn stay at `restricted`, so this namespace keeps reporting what it
+    # would violate. An exception that stops being visible stops being an exception and
+    # becomes the new normal.
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: fluent-bit
+  namespace: logging
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: fluent-bit
+rules:
+  # Only what the kubernetes filter reads to label records. Namespaces because the
+  # filter resolves the pod's namespace object, pods for the metadata itself.
+  - apiGroups: [""]
+    resources: [namespaces, pods]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: fluent-bit
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: fluent-bit
+subjects:
+  - kind: ServiceAccount
+    name: fluent-bit
+    namespace: logging
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: fluent-bit
+  namespace: logging
+  labels:
+    app.kubernetes.io/name: fluent-bit
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: fluent-bit
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: fluent-bit
+    spec:
+      serviceAccountName: fluent-bit
+      # Root, stated rather than inherited. /var/log/pods is root-owned, so a log agent
+      # that reads it runs as uid 0 — but "runs as root because nobody set anything" and
+      # "runs as root because reading the host's logs requires it" look identical in a
+      # manifest, and only one of them was a decision. The container securityContext
+      # below is what keeps the blast radius small.
+      securityContext:
+        runAsUser: 0
+        runAsGroup: 0
+      # Ship logs from control-plane nodes too — those are the logs you want most
+      # during an incident.
+      tolerations:
+        - key: node-role.kubernetes.io/control-plane
+          operator: Exists
+          effect: NoSchedule
+      containers:
+        - name: fluent-bit
+          image: fluent/fluent-bit@sha256:2a5cb41f99b7c5f3386bb34d42ce3b19eb47fbef6d93b64c0bd4afe9e6ec389c # 4.1.1
+          env:
+            - name: ENVIRONMENT
+              value: dev
+            - name: CLUSTER
+              value: pp-dev
+            # The emulator, addressed by its container IP on the shared Docker bridge.
+            # The container port is always 4566 whatever host port is published, which is
+            # what keeps the NetworkPolicy below static. The IP is not stable across
+            # docker restarts, so `make logging` rewrites this host from a live
+            # `docker inspect`. On real AWS, k8s/logging-prod replaces all three values
+            # and drops the placeholder credentials below for EKS Pod Identity.
+            - name: AWS_LOGS_HOST
+              value: 172.17.0.10
+            - name: AWS_LOGS_PORT
+              value: "4566"
+            - name: AWS_LOGS_TLS
+              value: "off"
+            # Echo enriched records to stdout locally; logging-prod points this at a tag
+            # nothing emits, which switches it off without a second config file.
+            - name: LOCAL_ECHO_MATCH
+              value: kube.*
+            # The emulator accepts any credentials; these are deliberately valueless.
+            - name: AWS_ACCESS_KEY_ID
+              value: emulator
+            - name: AWS_SECRET_ACCESS_KEY
+              value: emulator
+          ports:
+            - { containerPort: 2020, name: http }
+          livenessProbe:
+            httpGet: { path: /api/v1/health, port: 2020 }
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            requests: { cpu: 25m, memory: 64Mi }
+            limits: { memory: 128Mi }
+          securityContext:
+            # Root, read-only: /var/log/pods on the host is root-owned. This is the
+            # standard trade for a node-level log agent — contained by a read-only
+            # rootfs, dropped capabilities and no privilege escalation.
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          volumeMounts:
+            - { name: varlog, mountPath: /var/log }
+            - { name: pods, mountPath: /var/log/pods, readOnly: true }
+            - { name: config, mountPath: /fluent-bit/etc/fluent-bit.conf, subPath: fluent-bit.conf }
+      volumes:
+        # Writable: the tail position db lives here, so restarts resume where they left
+        # off instead of re-shipping history.
+        - name: varlog
+          hostPath: { path: /var/log }
+        - name: pods
+          hostPath: { path: /var/log/pods }
+        - name: config
+          configMap: { name: fluent-bit-config }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: fluent-bit
+  namespace: logging
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: fluent-bit
+  policyTypes: [Ingress, Egress]
+  # No ingress: nothing needs to reach a log shipper. The liveness probe is kubelet
+  # traffic, which NetworkPolicy does not govern.
+  egress:
+    # The Kubernetes API, for pod metadata enrichment.
+    - ports:
+        - { protocol: TCP, port: 443 }
+        - { protocol: TCP, port: 6443 }
+    # CloudWatch Logs — the emulator locally, AWS endpoints in production. Like the
+    # Alertmanager pager rule, this is the egress that must stay open: a log shipper
+    # that cannot egress ships nothing, silently.
+    - ports:
+        - { protocol: TCP, port: 4566 }
+    # DNS.
+    - to:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }
