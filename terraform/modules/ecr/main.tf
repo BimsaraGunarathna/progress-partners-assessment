@@ -32,7 +32,7 @@ resource "aws_ecr_repository" "this" {
   name = var.name
 
   # The deploy in cd.yml pins by digest, so this is defence in depth rather than the
-  # primary control — but it turns "someone repushed :v1.2.3" from a silent supply-chain
+  # primary control. But it turns "someone repushed :v1.2.3" from a silent supply-chain
   # substitution into a failed push.
   image_tag_mutability = "IMMUTABLE"
 

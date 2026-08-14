@@ -5,9 +5,9 @@
 # before it runs. Prod additionally requires a human to approve the plan that was
 # actually generated, not a re-plan at apply time.
 #
-# Authentication is OIDC. There are no AWS access keys in this repository's secrets —
+# Authentication is OIDC. There are no AWS access keys in this repository's secrets.
 # GitHub mints a short-lived token per run, exchanged for a role scoped to one
-# environment. A leaked static key is valid until someone notices; a leaked OIDC token
+# environment. A leaked static key is valid until someone notices. A leaked OIDC token
 # expires in an hour and only works from this repository and this branch.
 
 name: Terraform
@@ -23,7 +23,7 @@ permissions: {}
 
 concurrency:
   # Serialised on the environment, not the branch. Two applies against the same state
-  # would contend on the S3 lock and one would simply fail; queueing them is kinder and
+  # would contend on the S3 lock and one would simply fail. Queueing them is kinder and
   # keeps the log readable.
   group: terraform-${{ github.ref }}
   cancel-in-progress: false
@@ -82,7 +82,7 @@ jobs:
       - uses: aws-actions/configure-aws-credentials@61815dcd50bd041e203e49132bacad1fd04d2708 # v5
         with:
           # A read-only role. The plan job cannot mutate anything even if the workflow
-          # is compromised — separating plan and apply credentials is the control that
+          # is compromised. Separating plan and apply credentials is the control that
           # makes running plans on pull requests safe.
           role-to-assume: ${{ secrets.AWS_PLAN_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
@@ -110,7 +110,7 @@ jobs:
         with:
           # Retained as the reviewed artefact for the pull request. Note what this is
           # NOT: it is not the file the apply jobs below consume. See the long comment
-          # on apply-dev — a binary plan cannot cross from a PR run to a push run, and
+          # on apply-dev. A binary plan cannot cross from a PR run to a push run, and
           # an earlier version of this file claimed it did.
           name: tfplan-${{ matrix.environment }}
           path: terraform/envs/${{ matrix.environment }}/tfplan
@@ -140,7 +140,7 @@ jobs:
   #
   # `terraform apply tfplan` rather than `apply -auto-approve` is the whole point. The
   # bare form re-plans against whatever the state says at that instant and applies the
-  # result unseen; the plan file form applies exactly the changes that were computed and
+  # result unseen. The plan file form applies exactly the changes that were computed and
   # printed above it, and Terraform refuses the apply outright if the state has moved on
   # since ("Saved plan is stale"). A concurrent change by anyone else fails the job
   # instead of being silently absorbed into it.
@@ -182,7 +182,7 @@ jobs:
 
   # Prod is split in two, because the approval has to be attached to a plan rather than
   # to a commit. A reviewer who approves before the plan exists is approving a diff they
-  # have not seen — which is the failure mode the gate is meant to prevent.
+  # have not seen, which is the failure mode the gate is meant to prevent.
   plan-prod:
     name: Plan prod
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
@@ -230,7 +230,7 @@ jobs:
     needs: [plan-prod]
     # A GitHub environment with required reviewers. This is the manual approval gate:
     # the job pauses here until a human approves, and the approval is recorded against
-    # the commit — which is also the SOC 2 change-management evidence. Because plan-prod
+    # the commit, which is also the SOC 2 change-management evidence. Because plan-prod
     # has already run and written its plan to the step summary, the approver has the
     # actual diff in front of them.
     environment: prod

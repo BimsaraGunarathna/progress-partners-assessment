@@ -1,4 +1,4 @@
-# Evidence — Task 2: application containerization
+# Task 2 evidence: application containerization
 
 The assessment's sample application was not attached. Ayham Black confirmed on 13 Aug
 2026 that any relevant application is acceptable, so `app/` is a small Go HTTP service
@@ -21,7 +21,7 @@ user: 65532:65532 | entrypoint: ["/app/checkout-api"]
 | Multi-stage | `golang:1.26-alpine` builder → `distroless/static-debian12` | 20.8 MB final image |
 | Pinned base | **Both stages by SHA256 digest**, not tag | See `app/Dockerfile` |
 | Non-root | `USER 65532:65532`, numeric so `runAsNonRoot` can validate it | `docker inspect` above |
-| No shell in runtime | distroless static — no sh, no package manager, no libc | Nothing to pivot with after RCE |
+| No shell in runtime | distroless static: no sh, no package manager, no libc | Nothing to pivot with after RCE |
 | Signal handling | **Exec-form `ENTRYPOINT`** | Drain test below |
 | Build context hygiene | `.dockerignore` excludes `.env`, `*.pem`, `.git`, `.aws/`, `.kube/` | — |
 | No secrets in layers | Nothing copied but the compiled binary | — |
@@ -35,14 +35,14 @@ ok  github.com/BimsaraGunarathna/progress-partners-assessment/app  0.423s
 
 Seven tests. Two of them encode decisions from the ADRs rather than just exercising code:
 
-- `TestLivenessStaysHealthyDuringDrain` — liveness must **not** fail during drain, or the
+- `TestLivenessStaysHealthyDuringDrain`: liveness must **not** fail during drain, or the
   kubelet kills the pod mid-shutdown and the graceful drain never completes.
-- `TestUnknownPathsDoNotCreateUnboundedSeries` — a vulnerability scanner hitting random
+- `TestUnknownPathsDoNotCreateUnboundedSeries`: a vulnerability scanner hitting random
   URLs must not mint a new Prometheus series per path. This is
   [ADR-0006](../docs/adr/0006-observability-at-scale.md)'s cardinality budget enforced as
   a test rather than as a code-review convention.
 
-## Graceful shutdown — measured, not asserted
+## Graceful shutdown, measured rather than asserted
 
 The exec-form claim is only worth making if SIGTERM demonstrably reaches PID 1:
 
@@ -57,7 +57,7 @@ exit code: 0
 {"level":"INFO","msg":"shutdown complete"}
 ```
 
-**Exit code 0, not 137.** 137 would mean SIGKILL — the signal was ignored and Docker gave
+**Exit code 0, not 137.** 137 would mean SIGKILL: the signal was ignored and Docker gave
 up waiting. The 3.23s stop time matches the configured drain exactly.
 
 ## Running under Kubernetes
@@ -93,7 +93,7 @@ container: {"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]},
             "readOnlyRootFilesystem":true}
 ```
 
-## Zero-downtime rolling update — the headline result
+## Zero-downtime rolling update: the headline result
 
 A load generator inside the cluster hit the Service continuously for 75 seconds while the
 deployment was restarted:
@@ -112,20 +112,20 @@ checkout-api-6d9cf4bffc-q5xhj   Running   67s
 ```
 
 **14,680 requests across a full rolling restart, zero failures.** The pod ages are shown
-because a zero-failure result is only interesting if the pods were actually replaced —
+because a zero-failure result is only interesting if the pods were actually replaced, and
 all three are younger than the run.
 
 The generator runs in the `checkout` namespace carrying `checkout.pp/role=smoke-test`,
 which means this measurement also traverses the NetworkPolicy exception the CD smoke test
 uses, and runs under the namespace's `restricted` Pod Security Standard. One test, three
-controls exercised. (An earlier run put the generator in `monitoring`; that namespace is
+controls exercised. (An earlier run put the generator in `monitoring`. That namespace is
 now default-deny with egress granted only to Prometheus and Alertmanager, so the same
-placement would be denied today — correctly.)
+placement would be denied today, correctly.)
 
 That result depends on
 four things agreeing with each other, and it fails if any one is wrong:
 
-1. `maxUnavailable: 0` — surge before retiring.
+1. `maxUnavailable: 0`, so it surges before retiring.
 2. Readiness flips to 503 on SIGTERM, so the endpoint controller pulls the pod.
 3. The app keeps serving for `DRAIN_DELAY` **after** going unready, because endpoint
    removal is eventually consistent across kube-proxy on every node. Exiting immediately
@@ -138,24 +138,24 @@ failures. That number was an artefact: `port-forward` pins to a single pod and d
 it, so it measured the forwarder, not the service. Recorded here because the wrong test
 looked exactly like a real defect.
 
-## NetworkPolicy — enforced, and my first test of it was wrong
+## NetworkPolicy: enforced, and my first test of it was wrong
 
 Every rule below was probed from a **named source namespace**, because that turns out to
 be the whole question. Target is a `checkout-api` pod on :8080.
 
 | Source namespace | Source pod labels | Expected | Result |
 |---|---|---|---|
-| `default` | none | denied — not a listed source | **HTTP 000** |
-| `checkout` | none | denied — default-deny covers same-namespace traffic | **HTTP 000** |
-| `checkout` | `checkout.pp/role=smoke-test` | allowed — explicit policy exception | **HTTP 200** |
-| `monitoring` | `app.kubernetes.io/name=prometheus` | allowed — `namespaceSelector` rule | **HTTP 200** |
+| `default` | none | denied, not a listed source | **HTTP 000** |
+| `checkout` | none | denied, default-deny covers same-namespace traffic | **HTTP 000** |
+| `checkout` | `checkout.pp/role=smoke-test` | allowed, explicit policy exception | **HTTP 200** |
+| `monitoring` | `app.kubernetes.io/name=prometheus` | allowed, by the `namespaceSelector` rule | **HTTP 200** |
 
 The harness was validated before any of this was believed: an identical probe against a
 pod in `default`, where no NetworkPolicy exists at all, returns **HTTP 200**. So a 000 is
 a policy decision and not a broken test.
 
 Two rows are worth more than the others. Same-namespace traffic being denied is the
-protection people assume they have and usually do not — `default-deny` with
+protection people assume they have and usually do not: `default-deny` with
 `podSelector: {}` covers pods *inside* the namespace, so a compromised sidecar cannot
 reach the application beside it. And the `monitoring` row is what makes the design work:
 Prometheus scrapes through a `namespaceSelector` rule while everything else is refused.
@@ -180,9 +180,9 @@ no
 The fourth line is the one that matters: an identity outside `pp:deploy` cannot create a
 pod in this namespace at all, so it cannot create one carrying the label the policy admits.
 Until this file existed the comment in `networkpolicy.yaml` asserted that property and
-nothing enforced it — the exception was resting on an RBAC rule I had described but never
+nothing enforced it. The exception was resting on an RBAC rule I had described but never
 written. In a real cluster `pp:deploy` is reached through the `aws_eks_access_entry` in
-`terraform/modules/cluster/main.tf`; the `--as-group` flag above is how you test the same
+`terraform/modules/cluster/main.tf`, and the `--as-group` flag above is how you test the same
 binding without IAM.
 
 ### Correcting an earlier claim on this page
@@ -193,14 +193,14 @@ allow-all returned 200 while both `namespaceSelector` variants returned 000. A
 `local-emulator` overlay existed solely to work around it.
 
 That conclusion was wrong, and the table above is the disproof. Those probes ran from the
-`default` namespace — visible in the very first command on the old version of this page —
+`default` namespace, visible in the very first command on the old version of this page,
 against a rule admitting only `monitoring`. Denying them is correct Kubernetes behaviour.
 The two rules that appeared to "work" were `ipBlock: 10.42.0.0/16` and allow-all, both of
 which admit *any* pod, including one in `default`. All four results were consistent with a
 policy engine behaving exactly as specified, and I read them as an emulator defect because
 I never recorded where the probe was running from.
 
-The overlay has been deleted; there was nothing to work around. The failure mode is worth
+The overlay has been deleted, because there was nothing to work around. The failure mode is worth
 more than the finding. **A negative result about someone else's software is the one that
 most needs a control**: it is hard to falsify from the outside, and it conveniently
 excuses your own configuration. Comparing two rules is not a controlled experiment if the

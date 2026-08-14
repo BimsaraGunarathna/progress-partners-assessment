@@ -34,12 +34,12 @@ module "cluster" {
   subnet_ids         = module.network.private_subnet_ids
 
   # Private, as in every other environment. The tempting choice here is a public endpoint
-  # locked to an office CIDR, so engineers get kubectl from a laptop — and the IaC scan
+  # locked to an office CIDR, so engineers get kubectl from a laptop, and the IaC scan
   # flags it CRITICAL (AWS-0040, AWS-0041), correctly. Least privilege that is relaxed in
   # dev is least privilege nobody has actually tested, and an office CIDR is still a
   # public route to a Kubernetes API server.
   #
-  # Access is `aws ssm start-session` port forwarding instead — the same path prod uses,
+  # Access is `aws ssm start-session` port forwarding instead, the same path prod uses,
   # exercised daily rather than discovered during an incident. The module still exposes
   # endpoint_public_access with a validation rejecting 0.0.0.0/0, because a team with a
   # genuine need should have a guarded way to make that choice explicitly.

@@ -2,7 +2,7 @@
 #
 # Staging exists to catch what dev cannot: anything that only appears when the API
 # server is private and access has to go through SSM. It is therefore shaped like
-# production and sized like dev — the config that differs from prod is the config that
+# production and sized like dev. The config that differs from prod is the config that
 # costs money, not the config that changes behaviour.
 #
 # It is the last place a module change is exercised before prod, which is the argument
@@ -52,7 +52,7 @@ module "cluster" {
 
   # Pinned to the same versions prod runs. Staging exists to catch an addon upgrade
   # before prod does, which only works if the two are on the same versions to begin with.
-  # No vpc-cni — Cilium is the CNI. See the note in terraform/envs/prod/main.tf.
+  # No vpc-cni, because Cilium is the CNI. See the note in terraform/envs/prod/main.tf.
   addon_versions = {
     "coredns"    = "v1.11.4-eksbuild.2"
     "kube-proxy" = "v1.31.3-eksbuild.2"

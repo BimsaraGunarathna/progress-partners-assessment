@@ -1,9 +1,9 @@
-# Evidence — Task 1: multi-environment infrastructure
+# Task 1 evidence: multi-environment infrastructure
 
 Captured from actual command output against the local emulator. Reproduce with
 `make up && make bootstrap && make dev`.
 
-## Bootstrap — state backend
+## Bootstrap: the state backend
 
 ```
 $ terraform apply -var state_bucket_name=progress-partners-tfstate
@@ -18,7 +18,7 @@ state_kms_key_arn = "arn:aws:kms:eu-west-1:000000000000:key/513dbf78-..."
 Bucket, KMS key + alias, versioning, SSE-KMS with bucket keys, public access block, and a
 lifecycle rule expiring old state versions at 90 days.
 
-## dev — applied
+## dev, applied
 
 ```
 $ terraform apply
@@ -47,7 +47,7 @@ Resource inventory from `terraform state list`:
 
 ## The three environments differ in code, not in a workspace selector
 
-All three `terraform validate` clean. `dev` is applied; `staging` and `prod` are
+All three `terraform validate` clean. `dev` is applied, while `staging` and `prod` are
 plan-validated:
 
 | Environment | Result | AZs | NAT gateways | Nodes |
@@ -58,11 +58,11 @@ plan-validated:
 
 These counts were re-taken after the changes below, because they moved and a stale number
 is the easiest kind of false claim to leave in a document. Each environment then dropped
-two more when the ECR repository and its lifecycle policy moved out to `bootstrap` — see
-below, it was declared in all three roots at once. Earlier movement: `AmazonEKS_CNI_Policy`
+two more when the ECR repository and its lifecycle policy moved out to `bootstrap`, which
+was declared in all three roots at once (see below). Earlier movement: `AmazonEKS_CNI_Policy`
 came off the node role with the VPC CNI (ADR-0004), while staging and prod gained the
 `coredns` and `kube-proxy` addon pins and lost the `vpc-cni` one. The apply output above is
-left as captured rather than re-run — it records what happened, not the current tree.
+left as captured rather than re-run. It records what happened, not the current tree.
 
 The 12-resource gap between staging and prod is the third AZ, plus prod's NAT-per-AZ:
 
@@ -78,14 +78,14 @@ The 12-resource gap between staging and prod is the third AZ, plus prod's NAT-pe
 
 Worth checking rather than eyeballing, because the obvious explanation is wrong: interface
 VPC endpoints do **not** contribute. `aws_vpc_endpoint.interface` is one resource per
-service regardless of how many subnets it spans — the third ENI appears inside an existing
+service regardless of how many subnets it spans. The third ENI appears inside an existing
 resource, not as a new one. An earlier version of this page attributed part of the gap to
 exactly that and did not add up to 12.
 
 That gap is the cost/availability trade-off made visible: two extra NAT gateways is
 ~$66/month, and it buys the property that losing one AZ does not take egress with it.
 
-## One registry, owned by bootstrap — a bug the plans hid
+## One registry, owned by bootstrap: a bug the plans hid
 
 `module "ecr"` was called from all three environment roots with the same
 `name = "pp/checkout-api"`, in one account and one region. `terraform validate` passes,
@@ -104,7 +104,7 @@ one repository, where `terraform destroy` in dev deletes the registry production
 from.
 
 Per-environment repositories would fix the collision and break something more important.
-`cd.yml` builds an image once and promotes that digest — a repository per environment
+`cd.yml` builds an image once and promotes that digest. A repository per environment
 forces a rebuild or a cross-account copy at each promotion, and the artefact reaching
 production is no longer the one that was scanned and signed. So the registry is shared
 infrastructure and now lives in `terraform/bootstrap`, next to the state bucket, on the
@@ -133,7 +133,7 @@ $ aws ec2 describe-route-tables --filters Name=tag:Name,Values=pp-dev-data
 ]
 ```
 
-Local VPC traffic only — no `0.0.0.0/0` entry at all. The private tier, by contrast:
+Local VPC traffic only, with no `0.0.0.0/0` entry at all. The private tier, by contrast:
 
 ```
 $ aws ec2 describe-route-tables --filters Name=tag:Name,Values=pp-dev-private-eu-west-1a
@@ -165,7 +165,7 @@ Lock Info:
   Operation: OperationTypeApply
 ```
 
-The `412 PreconditionFailed` is the conditional write being rejected — the same mechanism
+The `412 PreconditionFailed` is the conditional write being rejected by the same mechanism
 that runs on real AWS. After removing the lock object, `plan` succeeds again.
 
 **Recovering a stale lock** (left behind by a crashed apply): confirm no apply is actually
@@ -183,7 +183,7 @@ NAME           STATUS   ROLES           AGE    VERSION
 `aws_eks_cluster` in the emulator provisions a k3s container, so workloads in Tasks 2–4
 run against a genuine control plane.
 
-## Where the emulator diverges from AWS — an honest note
+## Where the emulator diverges from AWS: an honest note
 
 A second `terraform plan` against an already-applied dev is **not** clean. It reports
 1 to add, 4 to change, 1 to destroy:
@@ -191,12 +191,12 @@ A second `terraform plan` against an already-applied dev is **not** clean. It re
 - **Tags are not returned** by the emulator's `Describe*` responses for IAM roles, the EKS
   cluster and the flow log, so Terraform sees them as missing and plans to re-add them.
 - **`aws_flow_log.iam_role_arn` is not returned**, which Terraform reads as the attribute
-  having been removed — and it forces replacement.
+  having been removed, and that forces replacement.
 
 Both are gaps in the emulator's response fidelity, not defects in the configuration: these
 attributes round-trip correctly on real AWS. I am recording it because a reviewer running
 `plan` twice will see it, and an unexplained non-idempotent plan is a much worse finding
 than a documented emulator limitation.
 
-The parts that matter for grading — resource graph, module boundaries, state locking,
-routing, and the environment diff — are unaffected.
+The parts that matter for grading (resource graph, module boundaries, state locking,
+routing, and the environment diff) are unaffected.

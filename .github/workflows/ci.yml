@@ -1,11 +1,11 @@
-# Continuous integration — runs on every pull request and on main.
+# Continuous integration. Runs on every pull request and on main.
 #
 # This workflow needs no cloud credentials at all. That is deliberate: the verification
 # half of the pipeline should be runnable by a fork, by a first-time contributor, and by
 # anyone auditing this repository, without handing out access to an AWS account.
 #
-# Every third-party action is pinned to a commit SHA rather than a tag. A tag is mutable —
-# whoever controls the action repository can repoint v4 at new code, and it runs with
+# Every third-party action is pinned to a commit SHA rather than a tag. A tag is mutable.
+# Whoever controls the action repository can repoint v4 at new code, and it runs with
 # whatever permissions this workflow grants. That is a real and exercised supply-chain
 # attack path (tj-actions/changed-files, March 2025).
 
@@ -22,8 +22,8 @@ permissions: {}
 
 concurrency:
   group: ci-${{ github.ref }}
-  # Superseded PR runs are pointless; cancel them. Note this is safe here only because
-  # nothing in this workflow deploys — cd.yml deliberately does not cancel.
+  # Superseded PR runs are pointless, so cancel them. This is safe here only because
+  # nothing in this workflow deploys. cd.yml deliberately does not cancel.
   cancel-in-progress: true
 
 env:
@@ -133,7 +133,7 @@ jobs:
           severity: HIGH,CRITICAL
           ignore-unfixed: true
 
-      # Second pass, non-blocking, uploading everything to the security tab — so
+      # Second pass, non-blocking, uploading everything to the security tab, so
       # unfixable findings stay visible and tracked even though they do not block.
       - name: Report all findings to the security tab
         uses: aquasecurity/trivy-action@2736533278103862a861f4a35ebac3e97854d956 # master
@@ -193,18 +193,18 @@ jobs:
 
       # The gate that would have caught both alerting bugs found in review: `promtool`
       # parses every expression and the unit tests assert what each alert does on a given
-      # series. `health=ok` in the Prometheus UI does not mean a rule can ever fire —
-      # a rule over a metric that does not exist is `ok` and silent forever.
+      # series. `health=ok` in the Prometheus UI does not mean a rule can ever fire.
+      # A rule over a metric that does not exist is `ok` and silent forever.
       #
       # `make rules` rather than an inline `docker run`, because the inline version was
       # wrong and stayed wrong: `prom/prometheus` sets ENTRYPOINT ["/bin/prometheus"], so
       # `docker run … sh -c '…'` passed `sh -c` to Prometheus as arguments and the step
       # exited 1 on every run without ever parsing a rule. The Makefile target had
       # `--entrypoint /bin/promtool` and was correct. Two copies of the same command
-      # drifted the moment there were two copies; there is now one, and CI runs it.
+      # drifted the moment there were two copies. There is now one, and CI runs it.
       #
       # It also covers ADR-0006's claim that every alert carries a runbook_url, via
-      # scripts/check-runbooks.sh — the check that makes that a property of the
+      # scripts/check-runbooks.sh, the check that makes that a property of the
       # repository rather than a claim in a document.
       - name: Check and unit-test alert rules, and verify runbook links
         run: make rules

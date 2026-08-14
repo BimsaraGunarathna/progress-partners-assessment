@@ -90,8 +90,8 @@ func TestMetricsAreExposedInPrometheusFormat(t *testing.T) {
 }
 
 // ADR-0006 sets a hard cardinality budget and bans unbounded label values. An unmatched
-// path must collapse to a single "other" label rather than becoming its own series —
-// otherwise a crawler hitting random URLs creates unbounded series and takes Prometheus
+// path must collapse to a single "other" label rather than becoming its own series.
+// Otherwise a crawler hitting random URLs creates unbounded series and takes Prometheus
 // down. This test is the enforcement.
 func TestUnknownPathsDoNotCreateUnboundedSeries(t *testing.T) {
 	srv := newServer(config{})

@@ -1,10 +1,10 @@
 # Three-tier VPC: public (load balancers), private (pods), data (no route to the
 # internet at all). See docs/adr/0004-least-privilege-networking.md.
 #
-# Subnets are carved from the VPC CIDR by newbits=6, giving /22s from a /16 — 1,019
+# Subnets are carved from the VPC CIDR by newbits=6, giving /22s from a /16, or 1,019
 # usable IPs per subnet. Pods are NOT in this space: ADR-0004 runs Cilium in overlay mode
 # with its own cluster pool, so what consumes subnet IPs here is node ENIs, load balancer
-# ENIs, VPC endpoint ENIs and the data tier — tens per AZ at the peak fleet, not thousands.
+# ENIs, VPC endpoint ENIs and the data tier. Tens per AZ at the peak fleet, not thousands.
 #
 # This was /20s, sized for a CNI that gives pods VPC IPs. That is the expensive default,
 # and it was being paid for benefits this architecture does not collect. A subnet still
@@ -13,8 +13,8 @@
 locals {
   az_count = length(var.availability_zones)
 
-  # Deterministic, non-overlapping /22s. Index blocks are kept far apart — 16 blocks per
-  # tier — so a later tier can grow, or a fourth AZ can appear, without renumbering the
+  # Deterministic, non-overlapping /22s. Index blocks are kept far apart, 16 blocks per
+  # tier, so a later tier can grow, or a fourth AZ can appear, without renumbering the
   # ones before it. Nine /22s out of a /16 leaves three quarters of the VPC unallocated.
   public_cidrs  = [for i in range(local.az_count) : cidrsubnet(var.cidr_block, 6, i)]
   private_cidrs = [for i in range(local.az_count) : cidrsubnet(var.cidr_block, 6, i + 16)]
@@ -47,7 +47,7 @@ resource "aws_subnet" "public" {
   cidr_block        = local.public_cidrs[count.index]
   availability_zone = var.availability_zones[count.index]
 
-  # Public IPs are not auto-assigned. Nothing in this tier is addressed directly; the
+  # Public IPs are not auto-assigned. Nothing in this tier is addressed directly. The
   # load balancer gets its own public address.
   map_public_ip_on_launch = false
 

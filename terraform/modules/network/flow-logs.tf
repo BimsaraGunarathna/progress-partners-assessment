@@ -2,7 +2,7 @@
 # than an afternoon (ADR-0004), and they are the only network forensics available after
 # an incident.
 #
-# They are also a real cost line — flow logs on a busy VPC generate a lot of data — so
+# They are also a real cost line (flow logs on a busy VPC generate a lot of data), so
 # retention is a variable with a justified default rather than "never expire".
 
 resource "aws_cloudwatch_log_group" "flow_logs" {

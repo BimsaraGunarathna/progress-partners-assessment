@@ -18,7 +18,7 @@ terraform {
     key          = "dev/terraform.tfstate"
     region       = "eu-west-1"
     encrypt      = true
-    use_lockfile = true # S3 conditional write; no DynamoDB table needed since TF 1.10
+    use_lockfile = true # S3 conditional write, no DynamoDB table needed since TF 1.10
   }
 }
 

@@ -6,7 +6,7 @@
 
 Least privilege is a **debugging tax**: every incident whose answer is "a policy blocked it" trains the team
 to write wider policies, and eighteen months later the default is `allow all` with extra steps. So this ADR
-has two jobs — define the layers, and define how we pay the tax.
+has two jobs: define the layers, and define how we pay the tax.
 
 ## Decision
 
@@ -15,72 +15,72 @@ has two jobs — define the layers, and define how we pay the tax.
 | Layer | Control | Catches |
 |---|---|---|
 | 1. Subnet | 3 tiers per AZ: public (ALB only), private (pods), **data (no NAT route)** | A compromised database or cache cannot call out. Exfiltration needs a second hop |
-| 2. Instance | Security groups **referencing other security groups** wherever the caller is a known workload. **No port 22 anywhere** — SSM Session Manager instead | Lateral movement between tiers. Removes the bastion, the SSH key distribution problem, and the audit finding |
+| 2. Instance | Security groups **referencing other security groups** wherever the caller is a known workload. **No port 22 anywhere**, SSM Session Manager instead | Lateral movement between tiers. Removes the bastion, the SSH key distribution problem, and the audit finding |
 | 3. Pod | Cilium `NetworkPolicy`, **default-deny per namespace**, explicit egress allow-lists | Lateral movement *inside* the cluster, which layers 1–2 cannot see at all |
-| 4. Identity | EKS **Pod Identity** per service. No node-role permissions, no wildcards | A compromised pod gets that service's permissions, not the node's — i.e. not every service's |
+| 4. Identity | EKS **Pod Identity** per service. No node-role permissions, no wildcards | A compromised pod gets that service's permissions, not the node's, i.e. not every service's |
 
 Layer 3 is the one usually missing: without NetworkPolicy, layer 1's subnet design protects nothing once an
 attacker is inside any container.
 
 **Layer 2, honestly.** "Never CIDRs" is the wrong absolute, and this repo is the counterexample: the VPC
 endpoint security group takes a CIDR rule because its callers are *every* workload in the VPC and the CIDR
-is the VPC's own, so it cannot widen beyond a boundary that already contains it — where a source-SG
+is the VPC's own, so it cannot widen beyond a boundary that already contains it. A source-SG
 reference would have to name every future workload SG and fails open the day someone forgets one. The rule
 that holds: source SG for a known workload, CIDR only when it is the VPC's block.
 
 **Layer 4 is specified here and NOT implemented in this repository's Terraform.** There is no
 `aws_eks_pod_identity_association` and no per-service role, because the sample application makes no AWS
-calls. What exists is the node role carrying ECR read and SSM, so every pod on a node can use both — exactly
-the state this layer replaces, called out rather than implied away. (It carried `AmazonEKS_CNI_Policy` too;
-dropping the VPC CNI dropped that with it, so no pod can create or attach an ENI.) See known weaknesses in
+calls. What exists is the node role carrying ECR read and SSM, so every pod on a node can use both, exactly
+the state this layer replaces, called out rather than implied away. (It carried `AmazonEKS_CNI_Policy` too,
+and dropping the VPC CNI dropped that with it, so no pod can create or attach an ENI.) See known weaknesses in
 [`README.md`](../../README.md).
 
-**Egress is allow-listed, not just ingress** — ingress stops attackers getting in, egress stops PII getting
+**Egress is allow-listed, not just ingress.** Ingress stops attackers getting in, egress stops PII getting
 out. VPC endpoints for S3, ECR, KMS, Secrets Manager and CloudWatch Logs leave private subnets needing
 almost no internet egress, which via ECR pulls is also the largest single cut to the NAT bill.
 
-### mTLS between services — and what we actually get
+### mTLS between services, and what we actually get
 
 [ADR-0003](0003-pii-encryption.md) requires pod-to-pod traffic encrypted: **Cilium with WireGuard
 transparent encryption**, one flag, no sidecars. The two halves get conflated, so precisely:
 
 - It **does** encrypt all pod-to-pod traffic between nodes, satisfying "encrypted in transit" for an auditor
   and for a real attacker on the network path.
-- It **does not** give per-workload mutual authentication. Encryption is node-to-node; authorisation is
+- It **does not** give per-workload mutual authentication. Encryption is node-to-node, and authorisation is
   Cilium's identity model, not a certificate the receiving workload verifies.
 
-Where we need real per-workload identity — the identity service holding tier-3 PII — that service
+Where we need real per-workload identity (the identity service holding tier-3 PII), that service
 terminates its own TLS with a SPIFFE certificate from cert-manager and verifies the client's. One service
 doing real mTLS beats forty claiming it.
 
 ### Paying the debugging tax
 
-1. **Audit mode first.** Cilium logs what *would* have been denied for two weeks; nothing is enforced on
+1. **Audit mode first.** Cilium logs what *would* have been denied for two weeks. Nothing is enforced on
    traffic we have not first observed.
 2. **Hubble is on**, so "which policy dropped this?" is a 30-second flow-log answer. Cheapest thing
    in this ADR, and the one that decides whether anyone keeps the policies on.
-3. **A denied flow is an alert, not a mystery.** Drops are a dashboarded metric; a spike after a deploy
+3. **A denied flow is an alert, not a mystery.** Drops are a dashboarded metric, and a spike after a deploy
    pages the deploying team.
-4. **Policies live with the service.** A team that owns its policy fixes it; a team that files a ticket
+4. **Policies live with the service.** A team that owns its policy fixes it. A team that files a ticket
    against platform learns to ask for `0.0.0.0/0`.
 
 ### CIDR sizing
 
-Cilium replaces the VPC CNI, so: do pods get VPC-routable IPs? Under ENI IPAM they would; under overlay mode
+Cilium replaces the VPC CNI, so: do pods get VPC-routable IPs? Under ENI IPAM they would. Under overlay mode
 (VXLAN, cluster-pool IPAM) they get an address from Cilium's pool and the VPC never sees them. Routable pod
 IPs buy four things, and we collect none:
 
 | What it buys | Used here? |
 |---|---|
-| Security groups for pods | No. Layer 2 is instance SGs; pod-level control is layer 3 |
+| Security groups for pods | No. Layer 2 is instance SGs, pod-level control is layer 3 |
 | Load balancer `target-type: ip` | No. One NLB in front of ingress-nginx, instance targets ([`k8s/base/ingress.yaml`](../../k8s/base/ingress.yaml)) |
 | Pod-granular VPC Flow Logs | No. Hubble answers this at L3–L7, with policy verdicts attached |
 | A peered-VPC caller dialling a pod IP | No. Everything enters through the NLB, including the monolith during the migration ([ADR-0001](0001-strangler-fig-migration.md)) |
 
-So: **overlay mode, pods on `100.64.0.0/16`** (CGNAT, `/24` per node — 256 nodes, non-routable in the VPC by
-construction, so it cannot collide with a peer's addressing during the migration). VPC subnets then carry
+So: **overlay mode, pods on `100.64.0.0/16`** (CGNAT, `/24` per node for 256 nodes, non-routable in the VPC
+by construction, so it cannot collide with a peer's addressing during the migration). VPC subnets then carry
 node ENIs, the NLB, endpoint ENIs and the data tier: nothing that scales with pod count. At the peak fleet
-from [architecture.md §2](../architecture.md#2-compute) — 34 nodes across 3 AZs — a private subnet holds ~12
+from [architecture.md §2](../architecture.md#2-compute), 34 nodes across 3 AZs, a private subnet holds ~12
 node ENIs, 5 endpoint ENIs and an NLB ENI. Call it 20, double it for a surge replacement during a cluster
 upgrade: 40.
 
@@ -91,32 +91,32 @@ upgrade: 40.
 | `/20` | 4,091 | What this used to be, sized for VPC-CNI pod IPs. Paying for a property we just decided not to use |
 
 The earlier version sized `/20`s on "pods consume subnet IPs" and then declared two paragraphs later that
-Cilium replaces the VPC CNI. Both could not be true. IPv4 is cheap but not free — an over-carved VPC blocks
+Cilium replaces the VPC CNI. Both could not be true. IPv4 is cheap but not free, and an over-carved VPC blocks
 the peering request two years out.
 
 ## Consequences
 
 - **The first incident under default-deny will be a policy problem**, at a bad time. Audit mode and Hubble
-  mitigate that; they do not eliminate it.
-- **Cilium replaces the VPC CNI**, so networking leaves the AWS default path — costing AWS support's
-  familiarity, gaining NetworkPolicy, Hubble and WireGuard without sidecars. Biggest bet here.
-- **Overlay mode gives up pod-IP routability** — the four things above, plus VXLAN's ~50 bytes of
+  mitigate that. They do not eliminate it.
+- **Cilium replaces the VPC CNI**, so networking leaves the AWS default path, costing AWS support's
+  familiarity and gaining NetworkPolicy, Hubble and WireGuard without sidecars. Biggest bet here.
+- **Overlay mode gives up pod-IP routability**: the four things above, plus VXLAN's ~50 bytes of
   encapsulation (node MTU must fit it or large responses fragment) and no curling a pod from an EC2 box,
   only the Service. Moving to ENI IPAM later is a cluster rebuild, not a flag.
 - **Nothing installs Cilium in this repository.** Like ingress-nginx and cert-manager it layers on top of
   the Terraform, so the clusters this code provisions have no CNI until it is installed.
 - **SSM instead of SSH** means broken SSM leaves no shell. Accepted: nodes are cattle, so the recovery path
   is to replace one.
-- **VPC endpoints cost ~$7.50/month each per AZ**, ~$130/month across 3 AZs — still ahead once ECR pulls
+- **VPC endpoints cost ~$7.50/month each per AZ**, ~$130/month across 3 AZs, still ahead once ECR pulls
   stop crossing NAT.
 
 ## Rejected alternatives
 
 **Istio (or any sidecar mesh).** Gives per-workload mTLS, L7 policy and
 [ADR-0002](0002-service-communication.md)'s retry/timeout behaviour in one package. Rejected on overhead: at
-~100 pods peak, a sidecar at 100m CPU and 100 MiB is **~10 vCPU and ~10 GiB of pure infrastructure** — three
-of our 34 nodes running nothing but proxies — plus two extra hops inside a 200 ms p99 budget. Reconsider at
-~20+ services or if per-workload mTLS becomes a hard audit requirement; ambient mesh removes much of this
+~100 pods peak, a sidecar at 100m CPU and 100 MiB is **~10 vCPU and ~10 GiB of pure infrastructure**, three
+of our 34 nodes running nothing but proxies, plus two extra hops inside a 200 ms p99 budget. Reconsider at
+~20+ services or if per-workload mTLS becomes a hard audit requirement. Ambient mesh removes much of this
 objection and is what I would re-evaluate in six months.
 
 **Security groups for pods instead of NetworkPolicy.** Capped by branch ENIs per node, cannot express "this

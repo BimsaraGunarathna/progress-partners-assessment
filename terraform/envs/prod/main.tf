@@ -1,13 +1,13 @@
 # Production.
 #
-# Applied by CI only, behind a protected GitHub environment requiring manual approval —
-# see .github/workflows/terraform.yml. No engineer applies prod from a laptop.
+# Applied by CI only, behind a protected GitHub environment requiring manual approval.
+# See .github/workflows/terraform.yml. No engineer applies prod from a laptop.
 #
 # What changes from staging, and why each one costs money on purpose:
 #   - 3 AZs, not 2            quorum, and survives losing an AZ with capacity to spare
 #   - NAT per AZ              removes the single-AZ egress SPOF, at ~3x the NAT bill
 #   - ON_DEMAND nodes         Spot interruption during a campaign spike is the worst
-#                             possible time to lose capacity; Spot returns in a second
+#                             possible time to lose capacity. Spot returns in a second
 #                             node group for batch work, not for the serving path
 #   - private API endpoint    the cluster API is not reachable from the internet
 #   - 90-day retention        incident forensics and the SOC 2 evidence window
@@ -48,7 +48,7 @@ module "cluster" {
   log_types          = ["api", "audit", "authenticator", "controllerManager", "scheduler"]
   log_retention_days = 90
 
-  # Authenticate the deploy role, and nothing more — its permissions come from the
+  # Authenticate the deploy role, and nothing more. Its permissions come from the
   # namespace-scoped Role in k8s/base/rbac.yaml, not from an EKS access policy.
   access_entries = var.deploy_role_arn == "" ? {} : {
     (var.deploy_role_arn) = ["pp:deploy"]
@@ -56,7 +56,7 @@ module "cluster" {
 
   # No vpc-cni. ADR-0004 runs Cilium in overlay mode as the CNI, and a managed vpc-cni
   # addon would reinstall aws-node underneath it. Cilium itself is a platform component
-  # installed outside this repository — see the known weaknesses in README.md.
+  # installed outside this repository. See the known weaknesses in README.md.
   addon_versions = {
     "coredns"    = "v1.11.4-eksbuild.2"
     "kube-proxy" = "v1.31.3-eksbuild.2"

@@ -3,7 +3,7 @@
 # controls and docs/adr/0003-pii-encryption.md for the key hierarchy.
 #
 # Hand-rolled rather than terraform-aws-modules/eks. In production I would use the
-# community module — it is better tested than anything I would write in two days. Here
+# community module, which is better tested than anything I would write in two days. Here
 # the priority is that every line is reviewable and defensible in the technical review,
 # and that the whole estate applies against the local emulator. The README records this
 # as a deliberate trade-off rather than an oversight.
@@ -19,7 +19,7 @@ locals {
 resource "aws_kms_key" "secrets" {
   description             = "Envelope key for ${var.name} Kubernetes secrets at rest"
   enable_key_rotation     = true
-  deletion_window_in_days = 30 # key loss is data loss — the long window is the safety net
+  deletion_window_in_days = 30 # key loss is data loss, so the window is the safety net
 
   tags = merge(local.tags, { Name = "${var.name}-secrets" })
 }
@@ -53,7 +53,7 @@ resource "aws_iam_role_policy_attachment" "cluster" {
 
 resource "aws_cloudwatch_log_group" "cluster" {
   # EKS writes to this exact path. Creating it in Terraform rather than letting EKS
-  # create it implicitly is what makes retention ours to set — otherwise it defaults to
+  # create it implicitly is what makes retention ours to set. Otherwise it defaults to
   # "never expire" and quietly becomes a standing cost.
   name              = "/aws/eks/${var.name}/cluster"
   retention_in_days = var.log_retention_days
@@ -105,8 +105,8 @@ resource "aws_eks_cluster" "this" {
 
 # --- Cluster access ---------------------------------------------------------------
 
-# An access entry authenticates a principal; it grants nothing by itself. No
-# `aws_eks_access_policy_association` here is deliberate — every permission the deploy
+# An access entry authenticates a principal. It grants nothing by itself. No
+# `aws_eks_access_policy_association` here is deliberate: every permission the deploy
 # role has comes from the namespace-scoped Role in k8s/base/rbac.yaml, which is reviewed
 # in this repository. An AmazonEKSClusterAdminPolicy association would be one line and
 # would make the RBAC file decorative.
@@ -129,7 +129,7 @@ resource "aws_eks_access_entry" "this" {
 
 # coredns and kube-proxy exist on every EKS cluster whether or not they are declared.
 # Left undeclared they are "self-managed": pinned to whatever version EKS installed on the
-# day the cluster was created, upgraded by nobody, and invisible in Terraform — so a
+# day the cluster was created, upgraded by nobody, and invisible in Terraform, so a
 # cluster version upgrade silently leaves them several versions behind the control plane.
 # Declaring them makes the version a reviewable value.
 #
@@ -137,15 +137,15 @@ resource "aws_eks_access_entry" "this" {
 # overlay mode, and a managed vpc-cni addon reinstalls aws-node under it.
 #
 # The two resolution arguments are not the same setting and do not take the same values.
-# On create the API accepts NONE or OVERWRITE; on update it also accepts PRESERVE.
+# On create the API accepts NONE or OVERWRITE. On update it also accepts PRESERVE.
 #
 # OVERWRITE on create: a new cluster already has self-managed copies of these addons, and
-# NONE fails the apply against them — the addon can never be adopted, which is the whole
+# NONE fails the apply against them. The addon can never be adopted, which is the whole
 # point of declaring it. On create there is no operator change worth keeping.
 #
 # PRESERVE on update: a field an operator changed by hand during an incident survives the
 # next apply instead of being silently reverted. The cost is drift that Terraform reports
-# and does not fix, which is the right way round — the plan shows it and a human decides.
+# and does not fix, which is the right way round: the plan shows it and a human decides.
 resource "aws_eks_addon" "this" {
   for_each = var.addon_versions
 
@@ -183,12 +183,12 @@ resource "aws_iam_role_policy_attachment" "node" {
   for_each = toset([
     "arn:aws:iam::aws:policy/AmazonEKSWorkerNodePolicy",
     # No AmazonEKS_CNI_Policy. It grants the node ec2:AssignPrivateIpAddresses,
-    # CreateNetworkInterface and AttachNetworkInterface — real VPC-mutating permissions
+    # CreateNetworkInterface and AttachNetworkInterface, real VPC-mutating permissions
     # that every pod on the node inherits through the node role. The VPC CNI needs them
-    # to hand pods VPC IPs; Cilium in overlay mode allocates from its own pool and does
+    # to hand pods VPC IPs. Cilium in overlay mode allocates from its own pool and does
     # not. Dropping a CNI is also dropping the permissions it required.
 
-    # Pull-only. Nodes have no permission to push images — that belongs to CI, which
+    # Pull-only. Nodes have no permission to push images. That belongs to CI, which
     # authenticates with its own short-lived OIDC role.
     "arn:aws:iam::aws:policy/AmazonEC2ContainerRegistryReadOnly",
     # SSM Session Manager, which is why no security group in this estate opens port 22.

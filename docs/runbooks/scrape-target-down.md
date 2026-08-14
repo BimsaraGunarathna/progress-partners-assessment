@@ -5,7 +5,7 @@
 ## Why a monitoring failure is a page
 
 Every other alert in this repository is computed from scraped metrics. When a target stops
-being scraped, its alerts do not fire — they go **silent**, which looks identical to
+being scraped, its alerts do not fire. They go **silent**, which looks identical to
 "everything is fine". The team believes it is covered while it is not.
 
 This is also why the Alertmanager config inhibits SLO alerts for a namespace whose target
@@ -30,7 +30,7 @@ pages for every SLO that just went blind.
 3. **NetworkPolicy.** The most likely cause after a change. The application namespace is
    default-deny, and monitoring is allowed in by an explicit rule
    ([ADR-0004](../adr/0004-least-privilege-networking.md)). A policy edit that drops that
-   rule blinds monitoring without affecting user traffic at all — so nothing else alerts.
+   rule blinds monitoring without affecting user traffic at all, so nothing else alerts.
    ```
    kubectl -n checkout get networkpolicy -o yaml
    ```

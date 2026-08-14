@@ -1,9 +1,9 @@
-# Terraform state backend — run once, before anything else.
+# Terraform state backend. Run this once, before anything else.
 #
 # The chicken-and-egg: the S3 bucket that holds remote state cannot itself live in
 # remote state. This root module therefore uses LOCAL state, and that local state file
-# is committed to nothing (see .gitignore). Losing it is recoverable — every resource
-# here is importable and none of them hold data — which is exactly why it is acceptable
+# is committed to nothing (see .gitignore). Losing it is recoverable (every resource
+# here is importable and none of them hold data), which is exactly why it is acceptable
 # for this one module and nothing else.
 #
 # Locking uses S3 conditional writes (use_lockfile), native since Terraform 1.10. No
@@ -52,7 +52,7 @@ resource "aws_kms_alias" "state" {
 resource "aws_s3_bucket" "state" {
   bucket = var.state_bucket_name
 
-  # The whole estate is recoverable from code. State is not — deleting this bucket
+  # The whole estate is recoverable from code. State is not. Deleting this bucket
   # orphans every resource in every environment and turns a rebuild into a manual
   # import of hundreds of resources.
   lifecycle {
@@ -79,7 +79,7 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "state" {
       sse_algorithm     = "aws:kms"
       kms_master_key_id = aws_kms_key.state.arn
     }
-    # One GenerateDataKey per bucket rather than per object — the same envelope-encryption
+    # One GenerateDataKey per bucket rather than per object, the same envelope-encryption
     # reasoning as ADR-0003, applied to S3's own implementation.
     bucket_key_enabled = true
   }
@@ -125,7 +125,7 @@ output "state_kms_key_arn" {
   value       = aws_kms_key.state.arn
 }
 
-# The container registry, here rather than per environment — and that placement is the
+# The container registry, here rather than per environment. That placement is the
 # decision, not an accident of where the file grew.
 #
 # cd.yml builds an image once and promotes that exact digest from staging to production.
@@ -135,9 +135,9 @@ output "state_kms_key_arn" {
 # signed. One repository is what makes "build once" true.
 #
 # It also fixes a real bug. This module used to be called from all three environment
-# roots with the same `name`, in one account and one region. The dev apply won; staging
+# roots with the same `name`, in one account and one region. The dev apply won. Staging
 # and prod failed with RepositoryAlreadyExists, and had they run against separate state
-# in the same account, three states would each have believed they owned one repository —
+# in the same account, three states would each have believed they owned one repository,
 # where a `terraform destroy` in dev deletes the registry production pulls from.
 #
 # Shared, long-lived, and deliberately not owned by any environment: the same argument

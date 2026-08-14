@@ -1,4 +1,4 @@
-# Progress Partners — DevOps Senior Practical Assessment
+# Progress Partners: DevOps Senior Practical Assessment
 
 Multi-environment AWS infrastructure in Terraform, a containerized service running on
 Kubernetes, a gated CI/CD pipeline, SLO-based alerting, and an ADR set for the 10,000 rps
@@ -18,13 +18,13 @@ Requires docker, terraform ≥ 1.10, kubectl and go. **No AWS account, no spend.
 
 ## Read this first: it runs against a local AWS emulator
 
-Everything here was applied and verified against [Floci](https://floci.io) — an MIT,
-free, local emulator serving the AWS APIs — rather than a real AWS account. That is the
+Everything here was applied and verified against [Floci](https://floci.io) (an MIT,
+free, local emulator serving the AWS APIs) rather than a real AWS account. That is the
 one decision that colours everything else, so it belongs at the top rather than in a
 footnote.
 
 **Why:** a take-home should be reproducible by whoever reviews it. Requiring a reviewer to
-have an account, credentials and a tolerance for spend makes the work unverifiable — they
+have an account, credentials and a tolerance for spend makes the work unverifiable. They
 get to read code and take my word for it. This way `make all` reproduces the entire estate
 on a laptop in a few minutes, and every claim below can be re-run.
 
@@ -33,32 +33,32 @@ on a laptop in a few minutes, and every claim below can be re-run.
 **What makes it more than a mock:** `aws_eks_cluster` provisions a real k3s container, so
 the workloads, probes, rolling updates, NetworkPolicies and Prometheus stack all ran on a
 genuine Kubernetes control plane. And the **Terraform contains no emulator-specific
-code** — pointing it at the emulator is one environment variable, `AWS_ENDPOINT_URL`.
+code**. Pointing it at the emulator is one environment variable, `AWS_ENDPOINT_URL`.
 The identical configuration applies to real AWS.
 
 Where the emulator diverges from AWS, it is documented rather than hidden:
 
 | Divergence | Impact | Documented |
 |---|---|---|
-| `Describe*` omits tags and `flow_log.iam_role_arn` | A second `plan` on applied dev is not clean | [task1](evidence/task1-infrastructure.md#where-the-emulator-diverges-from-aws--an-honest-note) |
+| `Describe*` omits tags and `flow_log.iam_role_arn` | A second `plan` on applied dev is not clean | [task1](evidence/task1-infrastructure.md#where-the-emulator-diverges-from-aws-an-honest-note) |
 | `AssociateEncryptionConfig` unimplemented | Encryption config only settable at cluster create | [task1](evidence/task1-infrastructure.md) |
-| EKS managed addon API unimplemented | `dev` sets `addon_versions = {}`; staging and prod pin coredns and kube-proxy | [`envs/dev/main.tf`](terraform/envs/dev/main.tf) |
-| EKS access entry API unimplemented | `dev` has no `access_entries`; staging and prod map the deploy role to `pp:deploy` | [`envs/dev/main.tf`](terraform/envs/dev/main.tf) |
+| EKS managed addon API unimplemented | `dev` sets `addon_versions = {}`, while staging and prod pin coredns and kube-proxy | [`envs/dev/main.tf`](terraform/envs/dev/main.tf) |
+| EKS access entry API unimplemented | `dev` has no `access_entries`, while staging and prod map the deploy role to `pp:deploy` | [`envs/dev/main.tf`](terraform/envs/dev/main.tf) |
 
 The last two rows are the **only** places the emulator reaches into the configuration, and
 both are an empty variable in one environment rather than a branch in the modules. Both
-were probed rather than assumed — `aws eks create-access-entry` against the emulator
+were probed rather than assumed: `aws eks create-access-entry` against the emulator
 returns an S3 `InvalidArgument`, which is what an unrouted path looks like there.
 
 A row used to sit here claiming that this k3s build does not evaluate NetworkPolicy
 `namespaceSelector`, with an overlay to work around it. **That was my mistake, not the
-emulator's** — the probe ran from the wrong namespace, so a correct denial was read as a
+emulator's**. The probe ran from the wrong namespace, so a correct denial was read as a
 broken feature. Re-tested with the source namespace recorded, every rule behaves as
-written; the overlay is deleted. The corrected matrix is in
-[task2](evidence/task2-container.md#networkpolicy--enforced-and-my-first-test-of-it-was-wrong).
+written, and the overlay is deleted. The corrected matrix is in
+[task2](evidence/task2-container.md#networkpolicy-enforced-and-my-first-test-of-it-was-wrong).
 
-**With a real account I would change two lines** — `addon_versions` and `access_entries`
-in dev — apply, capture the same evidence, and destroy it. The gap is in what has been
+**With a real account I would change two lines** (`addon_versions` and `access_entries`
+in dev), apply, capture the same evidence, and destroy it. The gap is in what has been
 *proven*, not in what has been *written*.
 
 ---
@@ -67,41 +67,41 @@ in dev — apply, capture the same evidence, and destroy it. The gap is in what 
 
 | Task | Where | Evidence |
 |---|---|---|
-| 1 — Multi-environment infrastructure | [`terraform/`](terraform/) | [dev applied, 53 resources at the time; state locking proven enforced](evidence/task1-infrastructure.md) |
-| 2 — Containerization | [`app/`](app/), [`k8s/`](k8s/) | [20.8MB distroless image; 14,680 requests through a rolling restart, zero failures](evidence/task2-container.md) |
-| 3 — CI/CD | [`.github/workflows/`](.github/workflows/) | [OIDC, immutable pins verified upstream, scan gates, signed images](evidence/task3-pipeline.md) |
-| 4 — Observability | [`k8s/observability/`](k8s/observability/), [`k8s/logging/`](k8s/logging/), [`docs/runbooks/`](docs/runbooks/) | [the service killed outright; both alerts fired and split across receivers](evidence/task4-observability.md); [logs tailed and enriched, CloudWatch leg blocked by the emulator](evidence/task4-observability.md#logs--fluent-bit-to-cloudwatch-logs) |
-| 5 — Architecture & ADRs | [`docs/adr/`](docs/adr/), [`docs/architecture.md`](docs/architecture.md) | Six ADRs with capacity arithmetic |
+| 1. Multi-environment infrastructure | [`terraform/`](terraform/) | [dev applied, 53 resources at the time. State locking proven enforced](evidence/task1-infrastructure.md) |
+| 2. Containerization | [`app/`](app/), [`k8s/`](k8s/) | [20.8MB distroless image. 14,680 requests through a rolling restart, zero failures](evidence/task2-container.md) |
+| 3. CI/CD | [`.github/workflows/`](.github/workflows/) | [OIDC, immutable pins verified upstream, scan gates, signed images](evidence/task3-pipeline.md) |
+| 4. Observability | [`k8s/observability/`](k8s/observability/), [`k8s/logging/`](k8s/logging/), [`docs/runbooks/`](docs/runbooks/) | [the service killed outright, both alerts fired and split across receivers](evidence/task4-observability.md), and [logs tailed and enriched, CloudWatch leg blocked by the emulator](evidence/task4-observability.md#logs-fluent-bit-to-cloudwatch-logs) |
+| 5. Architecture & ADRs | [`docs/adr/`](docs/adr/), [`docs/architecture.md`](docs/architecture.md) | Six ADRs with capacity arithmetic |
 
 ---
 
 ## Trade-offs
 
-Cost, security, complexity and scalability — the four the brief names.
+Cost, security, complexity and scalability: the four the brief names.
 
 ### Directory-per-environment, not `terraform workspace`
 
 | | Workspaces | **Directory per environment** |
 |---|---|---|
-| Security | One backend, one credential set. No IAM boundary between dev and prod state — and state holds every sensitive value Terraform has seen | Separate state key per environment; in a real org, a separate account |
+| Security | One backend, one credential set. No IAM boundary between dev and prod state, and state holds every sensitive value Terraform has seen | Separate state key per environment. In a real org, a separate account |
 | Complexity | Less code, but the target environment lives in laptop CLI state | Some duplication, and `diff envs/dev/main.tf envs/prod/main.tf` shows exactly how environments differ |
 | Safety | `terraform apply` after forgetting `workspace select` hits the wrong environment | The environment is the directory, visible in the PR diff |
 | Change flow | One shared trunk | A module change bakes in dev, then staging, then prod |
 
-HCP Terraform workspaces are a different thing — separate state and RBAC — and are fine.
+HCP Terraform workspaces are a different thing (separate state and RBAC) and are fine.
 The objection is to CLI workspaces for environment separation.
 
 ### S3 native locking, not a DynamoDB table
 
 `use_lockfile = true` (Terraform 1.10+) uses S3 conditional writes. The DynamoDB table was
-always a workaround for S3 lacking compare-and-swap; it cost a second resource, a second
-IAM policy and a second thing to get wrong. **Verified enforced, not just configured** — a
-planted `.tflock` blocks a concurrent apply with `412 PreconditionFailed`.
+always a workaround for S3 lacking compare-and-swap, and it cost a second resource, a
+second IAM policy and a second thing to get wrong. **Verified enforced, not just
+configured**: a planted `.tflock` blocks a concurrent apply with `412 PreconditionFailed`.
 
 ### EKS, and when it would be wrong
 
 Chosen because the JD names it and the scenario is Kubernetes-shaped. Honestly: for a
-portfolio of small self-serve products, **ECS Fargate is often the better answer** — no
+portfolio of small self-serve products, **ECS Fargate is often the better answer**. No
 control plane fee per cluster, no node patching, no cluster upgrades. EKS earns its
 complexity at multi-team scale, with bin-packing across many services, or where the
 ecosystem (operators, NetworkPolicy, Karpenter) is genuinely used. Below that it is a
@@ -109,14 +109,14 @@ platform team's worth of overhead for a scheduler.
 
 ### No CPU limit on the container
 
-Memory has a limit; CPU deliberately does not. A CPU limit throttles via CFS quota and adds
-tail latency exactly under load — precisely when the 200 ms p99 objective is hardest to
-hold. Requests drive scheduling and the HPA drives capacity; the limit only degrades the
+Memory has a limit. CPU deliberately does not. A CPU limit throttles via CFS quota and adds
+tail latency exactly under load, precisely when the 200 ms p99 objective is hardest to
+hold. Requests drive scheduling and the HPA drives capacity. The limit only degrades the
 metric it appears to protect.
 
 ### Hand-rolled modules, not `terraform-aws-modules`
 
-In production I would use the community VPC and EKS modules — they are better tested than
+In production I would use the community VPC and EKS modules. They are better tested than
 anything I would write in two days, and choosing them is a senior signal, not a lazy one.
 Here the priority was that every line is mine to defend in the technical review and that
 the whole estate applies against the emulator. That is a deliberate inversion for a
@@ -127,10 +127,10 @@ take-home, and I would not repeat it at work.
 ## What this would cost on AWS
 
 The estate is not running on AWS, so this is a model rather than a bill. Unit rates are
-approximate list prices for `eu-west-1` — the arithmetic is shown so it can be checked
+approximate list prices for `eu-west-1`. The arithmetic is shown so it can be checked
 against the pricing calculator, and the conclusion survives a fair margin of error.
 
-**prod** — 3 AZs, NAT per AZ, 3× `m7g.large` on-demand:
+**prod** (3 AZs, NAT per AZ, 3× `m7g.large` on-demand):
 
 | Item | Arithmetic | ≈ $/month |
 |---|---|---|
@@ -145,12 +145,12 @@ against the pricing calculator, and the conclusion survives a fair margin of err
 **The line worth staring at is the endpoints.** At 9 interface endpoints across 3 AZs they
 cost roughly as much as the entire node fleet, and in **dev they cost more than the
 compute** (~$131 of endpoints against ~$20 of Spot nodes). I put them in for good
-reasons — traffic to AWS APIs never leaves the network, and ECR pulls stop crossing NAT —
-but at this fleet size the NAT savings do not repay $197/month.
+reasons: traffic to AWS APIs never leaves the network, and ECR pulls stop crossing NAT.
+But at this fleet size the NAT savings do not repay $197/month.
 
 **What I would actually do:** keep the S3 gateway endpoint (free, and it carries the ECR
 layer traffic that dominates the bill), keep `ecr.dkr` and `ecr.api`, and drop the rest in
-dev — reaching SSM over NAT costs pennies at dev's traffic volume. That is a ~60%
+dev. Reaching SSM over NAT costs pennies at dev's traffic volume. That is a ~60%
 reduction in the endpoint line for no meaningful change in posture.
 
 Which is the general point: **a security control with a recurring cost has to be sized to
@@ -163,25 +163,25 @@ the traffic it protects.** Nine endpoints per environment is the right answer at
 
 | Control | Where |
 |---|---|
-| No static AWS keys anywhere — OIDC, short-lived | `.github/workflows/` |
+| No static AWS keys anywhere: OIDC and short-lived | `.github/workflows/` |
 | Separate read-only *plan* and write *apply* roles | `terraform.yml` |
 | `permissions: {}` by default, granted per job | all workflows |
-| Every `uses:` pinned immutably — commit SHA for actions, digest for container actions | all workflows |
+| Every `uses:` pinned immutably, with a commit SHA for actions and a digest for container actions | all workflows |
 | Downloaded binaries checksum-verified before execution | `ci.yml` (kubeconform) |
-| One build, one digest — the image scanned is the image signed and deployed | `cd.yml` |
-| SBOM and SLSA provenance attached to the pushed image; cosign keyless signing after the scan passes | `cd.yml` |
-| SBOM generated for the PR build and kept as an artifact — that build never leaves the runner (`push: false`), so there is no image to attach it to | `ci.yml` |
+| One build, one digest, so the image scanned is the image signed and deployed | `cd.yml` |
+| SBOM and SLSA provenance attached to the pushed image, with cosign keyless signing after the scan passes | `cd.yml` |
+| SBOM generated for the PR build and kept as an artifact. That build never leaves the runner (`push: false`), so there is no image to attach it to | `ci.yml` |
 | Signature verified again immediately before the prod deploy | `cd.yml` |
 | Deploys reference an image **digest**, never a tag | `cd.yml` |
 | Prod **plan** approved by a human, then applied unchanged | `terraform.yml` |
-| No port 22 anywhere; SSM Session Manager instead | `modules/network`, `modules/cluster` |
+| No port 22 anywhere, with SSM Session Manager instead | `modules/network`, `modules/cluster` |
 | Data-tier subnets have **no route to the internet**, and the S3 endpoint on that route table is policy-scoped to this account | `modules/network` |
 | Interface endpoints restricted to this account's principals | `modules/network/endpoints.tf` |
 | State bucket: versioned, SSE-KMS, `prevent_destroy`, public access blocked | `terraform/bootstrap` |
 | Kubernetes secrets encrypted in etcd with a customer-managed key | `modules/cluster` |
 | Non-root, read-only rootfs, all capabilities dropped, seccomp | `k8s/base/deployment.yaml` |
 | Namespace enforces the `restricted` Pod Security Standard | `k8s/base/namespace.yaml` |
-| The one workload that cannot meet `restricted` — the node log agent — is isolated in its own namespace rather than relaxing a shared one | `k8s/logging/fluent-bit.yaml` |
+| The one workload that cannot meet `restricted`, the node log agent, is isolated in its own namespace rather than relaxing a shared one | `k8s/logging/fluent-bit.yaml` |
 | Default-deny NetworkPolicy, egress allow-listed | `k8s/base/networkpolicy.yaml` |
 | Prometheus RBAC is read-only and narrow, not cluster-admin | `k8s/observability` |
 
@@ -201,50 +201,50 @@ The honest list. Everything here is a real gap, not a rhetorical one.
 2. **The CD deploy jobs have no runner that can reach the cluster.** Every environment's
    Kubernetes API endpoint is private, and a GitHub-hosted runner is on the public
    internet, so `kubectl` from a hosted runner cannot work. The jobs are labelled for a
-   self-hosted runner in a private subnet and **no such runner is provisioned** — not in
+   self-hosted runner in a private subnet and **no such runner is provisioned**, not in
    Terraform, not anywhere. The alternatives are CodeBuild in the VPC or an SSM tunnel.
    This is the largest single gap in the pipeline, and it comes from two individually
    correct decisions that were never checked against each other.
-3. **No EKS Pod Identity.** ADR-0004 layer 4 specifies a role per service; what exists is
+3. **No EKS Pod Identity.** ADR-0004 layer 4 specifies a role per service. What exists is
    the node role carrying ECR read and SSM, which every pod on the node can use. The
-   sample app makes no AWS calls, so there was nothing to scope — but the control the ADR
+   sample app makes no AWS calls, so there was nothing to scope, but the control the ADR
    describes is not implemented.
 4. **Cluster-admin still belongs to whoever ran the first apply.** Staging and prod now
    map the deploy role to the `pp:deploy` group with an `aws_eks_access_entry`, and that
    group's only permissions are the namespace-scoped Role in `k8s/base/rbac.yaml`. But
    `bootstrap_cluster_creator_admin_permissions = true` remains, so the apply principal
-   is admin and that grant is not visible in any diff. Dev has no access entries at all —
-   the emulator does not implement the API.
+   is admin and that grant is not visible in any diff. Dev has no access entries at all,
+   because the emulator does not implement the API.
 5. **No ingress controller, and no CNI.** `k8s/base/ingress.yaml` describes the path from
    the internet to the Service, but ingress-nginx, cert-manager and external-dns are
    cluster platform components installed outside this repository and not installed
    locally. The Ingress is schema-validated and unexercised. **Cilium is in the same
    category** and matters more: ADR-0004 makes it the CNI, the Terraform deliberately
-   does not declare the `vpc-cni` addon, and nothing here installs Cilium — so a cluster
+   does not declare the `vpc-cni` addon, and nothing here installs Cilium, so a cluster
    this code provisions has no pod networking until the platform layer lands. The local
    k3s cluster the evidence runs on uses flannel, which is why the NetworkPolicy results
    in [task2](evidence/task2-container.md) are k3s's enforcement and not Cilium's.
 6. **Only `dev` was applied.** `staging` and `prod` are plan-validated (52 and 64
    resources, re-planned after the CNI change and the ECR move) and have never been
    stood up.
-7. **A second `plan` on applied dev is not clean** — an emulator fidelity gap in returned
-   tags and `flow_log.iam_role_arn`, diagnosed and documented in
+7. **A second `plan` on applied dev is not clean.** The cause is an emulator fidelity gap
+   in returned tags and `flow_log.iam_role_arn`, diagnosed and documented in
    [task1](evidence/task1-infrastructure.md).
 8. **The CloudWatch leg of log shipping is unverified.** Fluent Bit runs, tails and
-   enriches records; its AWS output plugin always speaks TLS and the emulator serves
+   enriches records. Its AWS output plugin always speaks TLS and the emulator serves
    plaintext only, so nothing reaches a log group here. Detailed in
-   [task4](evidence/task4-observability.md#where-this-stops-against-the-emulator--and-it-does-stop).
+   [task4](evidence/task4-observability.md#where-this-stops-against-the-emulator-and-it-does-stop).
 9. **No traces.** OpenTelemetry with tail-based sampling is specified in ADR-0006 and not
-   implemented; it needs a stateful collector tier.
+   implemented. It needs a stateful collector tier.
 10. **No Grafana and no kube-state-metrics**, so there are no dashboards, and `up` has to
-    stand in for pod readiness — which cannot distinguish "not ready" from "not scraped".
-    The kubelet and cAdvisor jobs cover node and container metrics; kube-state-metrics is
-    what would add object-level state (desired vs ready replicas, and so on). In
+    stand in for pod readiness, which cannot distinguish "not ready" from "not scraped".
+    The kubelet and cAdvisor jobs cover node and container metrics, and kube-state-metrics
+    is what would add object-level state (desired vs ready replicas, and so on). In
     production this is `kube-prometheus-stack`.
 11. **Single-region.** Multi-region is not addressed anywhere, including in the ADRs.
-12. **The sample application is mine.** The assessment's app was not attached; Ayham Black
-    confirmed on 13 Aug 2026 that any relevant application is acceptable. It is
-    deliberately trivial — the graded surface is the container, not the business logic.
+12. **The sample application is mine.** The assessment's app was not attached, and Ayham
+    Black confirmed on 13 Aug 2026 that any relevant application is acceptable. It is
+    deliberately trivial. The graded surface is the container, not the business logic.
 
 ## What broke when I ran it
 
@@ -254,15 +254,15 @@ pattern is more useful than any individual fix:
 
 | Defect | How it hid |
 |---|---|
-| The SHA-pinning proof in `evidence/` could not fail — `grep -v` treats `{40}` literally, and a `grep -v docker://` excluded the only two unpinned lines | It printed "(empty)" next to a command that emits 38 lines |
-| `ReplicasDegraded` could never fire during a total outage — `count()` over an empty vector returns empty, not 0 | Prometheus reports `health=ok` for a rule that can never produce a result |
+| The SHA-pinning proof in `evidence/` could not fail: `grep -v` treats `{40}` literally, and a `grep -v docker://` excluded the only two unpinned lines | It printed "(empty)" next to a command that emits 38 lines |
+| `ReplicasDegraded` could never fire during a total outage, because `count()` over an empty vector returns empty, not 0 | Prometheus reports `health=ok` for a rule that can never produce a result |
 | Alertmanager's `equal: [namespace]` inhibit rule and `group_by` matched a label no alert carried, because the recording rules used a bare `sum()` | Only one alert was ever fired in testing, so grouping was never exercised |
 | `cd.yml` built the image twice with different exporters, so the digest scanned was not the digest deployed | The comment at the top of the file asserted they were bit-for-bit identical |
-| The prod apply re-planned instead of applying the reviewed plan; the uploaded artifact was never downloaded | The comment on the upload step described the gate as if it existed |
+| The prod apply re-planned instead of applying the reviewed plan, and the uploaded artifact was never downloaded | The comment on the upload step described the gate as if it existed |
 | Rollback skipped `deploy-prod` entirely and built a malformed image reference | Only reachable during an incident |
-| The smoke test would have been rejected by the namespace's own Pod Security Standard, then denied by its own NetworkPolicy | Never ran — no cluster in CI |
+| The smoke test would have been rejected by the namespace's own Pod Security Standard, then denied by its own NetworkPolicy | Never ran: no cluster in CI |
 | I concluded k3s ignores `namespaceSelector` from probes that ran in the wrong namespace | A negative result about someone else's software is hard to falsify and conveniently excuses your own config |
-| The CI step added to unit-test the alert rules exited 1 on every run: `prom/prometheus` has `ENTRYPOINT ["/bin/prometheus"]`, so `docker run … sh -c '…'` handed the shell to Prometheus as arguments | It fails closed, so nothing shipped — but the step existed to prove the rules were tested and had never tested them. The Makefile target four lines from the same comment about local gates disagreeing with CI got it right |
+| The CI step added to unit-test the alert rules exited 1 on every run: `prom/prometheus` has `ENTRYPOINT ["/bin/prometheus"]`, so `docker run … sh -c '…'` handed the shell to Prometheus as arguments | It fails closed, so nothing shipped. But the step existed to prove the rules were tested and had never tested them. The Makefile target four lines from the same comment about local gates disagreeing with CI got it right |
 | The NetworkPolicy exception for the smoke test was justified by an RBAC rule that did not exist anywhere in the repository | The justification was in a comment, and comments are not evaluated |
 
 The common shape: **a check that cannot fail reads exactly like a check that passes**, and

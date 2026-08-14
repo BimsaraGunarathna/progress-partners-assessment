@@ -9,8 +9,8 @@
 | `ErrorBudgetBurnFast` | 14.4x | ~2 days | Now. Mitigate before diagnosing |
 | `ErrorBudgetBurnSlow` | 6x | ~5 days | This shift, not this minute |
 
-Both require **two** windows to be burning — a long one and a short one. If you are
-reading this, the problem is still happening; a spike that already ended does not fire
+Both require **two** windows to be burning, a long one and a short one. If you are
+reading this, the problem is still happening. A spike that already ended does not fire
 these.
 
 ## First 5 minutes: stop the bleeding
@@ -43,12 +43,12 @@ Do not diagnose first. Mitigate, then diagnose.
 
 ## Then diagnose
 
-- **Cache hit ratio.** Check it early — a drop from 90% to 50% multiplies database read
+- **Cache hit ratio.** Check it early. A drop from 90% to 50% multiplies database read
   load 5x and presents as generalised 5xx.
   [Why](../architecture.md#4-data-tier).
 - **Connection pool exhaustion.** The failure that looks like a slow database but is
   actually the pool. See [ADR-0005](../adr/0005-data-ownership.md).
-- **Downstream saturation.** Check `ScrapeTargetDown` for dependencies too — a dependency
+- **Downstream saturation.** Check `ScrapeTargetDown` for dependencies too. A dependency
   whose metrics vanished at the same moment is the dependency that broke.
 - **Logs for the failing route:**
   ```
@@ -59,7 +59,7 @@ Do not diagnose first. Mitigate, then diagnose.
 
 Then the alert is wrong, and that is a bug to fix with the same seriousness. Either the
 SLO is set at a level the service was never built to hold, or the metric counts something
-that is not user-visible failure — client 4xx miscounted as 5xx is the usual culprit.
+that is not user-visible failure. Client 4xx miscounted as 5xx is the usual culprit.
 **Do not silence it and move on.** An alert nobody trusts is worse than no alert, because
 it teaches the team to ignore the channel that the real page will arrive in.
 

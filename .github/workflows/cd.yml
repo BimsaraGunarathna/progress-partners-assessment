@@ -1,4 +1,4 @@
-# Continuous delivery — build once, promote the same artefact.
+# Continuous delivery: build once, promote the same artefact.
 #
 # The core property: the image deployed to production is bit-for-bit the image that was
 # built and scanned on main, referenced by **digest**. It is never rebuilt for prod. A
@@ -30,7 +30,7 @@ permissions: {}
 concurrency:
   group: cd-production
   # NOT cancel-in-progress. Cancelling a half-finished deploy leaves the cluster in a
-  # state nobody chose — some pods on the new version, some on the old. Deploys queue.
+  # state nobody chose: some pods on the new version, some on the old. Deploys queue.
   cancel-in-progress: false
 
 env:
@@ -86,7 +86,7 @@ jobs:
       #
       # The second is worth more. The registry is private, the only consumer is the deploy
       # job below, which does not run if this step fails, and the step after this one
-      # deletes the image when it fails — so the window really is the duration of this
+      # deletes the image when it fails, so the window really is the duration of this
       # job. That is a much smaller hole than "the scan result does not describe the
       # running image".
       - name: Scan the pushed image by digest
@@ -98,7 +98,7 @@ jobs:
           ignore-unfixed: true
 
       # A failed scan leaves the image in the registry. The tag is immutable, so it can
-      # never be overwritten, and nothing else deletes it — without this step a vulnerable,
+      # never be overwritten, and nothing else deletes it. Without this step a vulnerable,
       # unsigned image sits in ECR until the lifecycle policy's retention window rotates
       # it out, which at 15-50 images can be weeks. "Briefly pullable" was the claim above
       # and it was wrong. Deleting by digest removes the manifest and its tag together.
@@ -118,7 +118,7 @@ jobs:
       # Keyless signing: the signing identity is this workflow's OIDC token, recorded in
       # the public Rekor transparency log. There is no signing key to store, rotate or
       # leak. Verification answers "was this image built by this workflow from this
-      # repository?" — which is the question a supply-chain attack makes urgent.
+      # repository?", which is the question a supply-chain attack makes urgent.
       #
       # Signed after the scan, so a signature is a statement that the image passed the
       # gate, not merely that this workflow produced it.
@@ -131,14 +131,14 @@ jobs:
     name: Deploy dev
     # Every environment's Kubernetes API endpoint is private (endpoint_public_access =
     # false, see terraform/envs/*/main.tf). A GitHub-hosted runner is on the public
-    # internet and cannot reach it — `aws eks update-kubeconfig` succeeds and the first
+    # internet and cannot reach it. `aws eks update-kubeconfig` succeeds and the first
     # `kubectl` call then times out. This job therefore requires a runner inside the VPC.
     #
     # This is the one place where two good decisions collide: a private API endpoint is
     # right, and a hosted runner is right, and together they do not work. The three ways
-    # out are a self-hosted runner in a private subnet (chosen here — no inbound path,
+    # out are a self-hosted runner in a private subnet (chosen here, no inbound path,
     # the runner polls out through NAT), CodeBuild in the VPC triggered by the workflow,
-    # or an SSM port-forward through a bastion. **No such runner exists**; this label is
+    # or an SSM port-forward through a bastion. **No such runner exists**. This label is
     # the shape of the answer, not a running system. See README.md, known weaknesses.
     runs-on: [self-hosted, linux, x64, vpc-eu-west-1]
     needs: [build]
@@ -158,7 +158,7 @@ jobs:
           aws-region: ${{ env.AWS_REGION }}
 
       # Resolved here rather than passed from `build`. On a rollback the build job is
-      # skipped, and a skipped job's outputs are empty strings — so taking the registry
+      # skipped, and a skipped job's outputs are empty strings, so taking the registry
       # from `needs.build.outputs` produced `checkout-api=/pp/checkout-api@sha256:...`
       # and a deploy that could not possibly work, on the exact path that only runs
       # during an incident.
@@ -192,7 +192,7 @@ jobs:
           test -n "$DIGEST" || { echo "::error::No image digest to deploy"; exit 1; }
           aws eks update-kubeconfig --name pp-dev --region "$AWS_REGION"
           # Digest, never a tag. A tag can be repointed at other content between the
-          # scan and the pull; a digest is the content.
+          # scan and the pull. A digest is the content.
           kubectl -n checkout set image deployment/checkout-api \
             "checkout-api=${REGISTRY}/${ECR_REPOSITORY}@${DIGEST}"
           # The gate that makes this safe: block until the rollout is healthy, and fail
@@ -204,8 +204,8 @@ jobs:
       # new pods. A broken selector leaves every pod ready and the Service dead.
       #
       # The securityContext is not boilerplate. The `checkout` namespace enforces the
-      # `restricted` Pod Security Standard, and a bare `kubectl run` sets none of these —
-      # admission rejects the pod and the deploy fails on its own hardening. The label
+      # `restricted` Pod Security Standard, and a bare `kubectl run` sets none of these.
+      # Admission rejects the pod and the deploy fails on its own hardening. The label
       # matches the narrow NetworkPolicy exception in k8s/base/networkpolicy.yaml, which
       # is the other control that would otherwise deny this.
       - name: Smoke test
@@ -249,11 +249,11 @@ jobs:
     needs: [build, deploy-dev]
     # `always()` matters on the rollback path specifically. Without it, a rollback skips
     # `build`, a skipped dependency skips this job too, and the rollback reaches dev and
-    # stops — leaving production on the broken version it was invoked to escape.
+    # stops, leaving production on the broken version it was invoked to escape.
     if: |
       always() && needs.deploy-dev.result == 'success'
       && (needs.build.result == 'success' || inputs.rollback_digest != '')
-    # Manual approval. The same digest that is now running in dev, promoted — not a new
+    # Manual approval. The same digest that is now running in dev, promoted. Not a new
     # build, not a re-scan, the identical artefact.
     environment:
       name: prod
@@ -281,7 +281,7 @@ jobs:
       # It also gates the rollback input: a digest typed by hand into workflow_dispatch is
       # untrusted until this passes, so an operator cannot paste an arbitrary image into
       # production during an incident, which is when people paste things. deploy-dev runs
-      # the identical step for the identical reason — the rollback path reaches dev first.
+      # the identical step for the identical reason: the rollback path reaches dev first.
       - name: Verify signature before deploying
         env:
           DIGEST: ${{ inputs.rollback_digest || needs.build.outputs.digest }}

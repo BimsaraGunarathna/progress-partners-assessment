@@ -30,7 +30,7 @@ abandoned checkouts, which is why latency carries a page and not a ticket.
    ([why](../architecture.md#4-data-tier)).
 
 4. **Connection pool wait time.** Requests queueing for a connection look exactly like a
-   slow database and are fixed completely differently — see
+   slow database and are fixed completely differently. See
    [ADR-0005](../adr/0005-data-ownership.md).
 
 5. **CPU throttling.** Note the deployment sets **no CPU limit** deliberately, so this
@@ -41,7 +41,7 @@ abandoned checkouts, which is why latency carries a page and not a ticket.
 
 ## Mitigations, roughly in order of reversibility
 
-1. Scale out — raise HPA `maxReplicas`. Fastest, and buys time to think.
+1. Scale out by raising HPA `maxReplicas`. Fastest, and buys time to think.
 2. Roll back if a deploy correlates.
 3. Shed load on the most expensive non-critical route.
 4. Warm the cache before it takes traffic, if a cold cache is the cause.

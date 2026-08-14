@@ -1,6 +1,6 @@
-// checkout-api — the sample application for Task 2.
+// checkout-api, the sample application for Task 2.
 //
-// The assessment's sample app was not supplied; the hiring manager confirmed any
+// The assessment's sample app was not supplied. The hiring manager confirmed any
 // relevant application is acceptable. It is deliberately small, because the thing being
 // graded is the container and its behaviour under an orchestrator, not the business
 // logic. What it does carry is everything Kubernetes actually needs from a workload:
@@ -66,7 +66,7 @@ func newServer(cfg config) *server {
 		prometheus.HistogramOpts{
 			Name: "http_request_duration_seconds",
 			Help: "HTTP request latency.",
-			// Buckets straddle the 200ms p99 objective in ADR-0006 — a histogram whose
+			// Buckets straddle the 200ms p99 objective in ADR-0006. A histogram whose
 			// buckets miss the SLO threshold cannot answer whether the SLO was met.
 			Buckets: []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.2, 0.5, 1, 2.5},
 		},
@@ -80,7 +80,7 @@ func newServer(cfg config) *server {
 // routeLabel maps a request path to a bounded set of label values.
 //
 // This is the single most important line of observability code in the service. Using
-// r.URL.Path directly would make the label set unbounded — every 404 from a vulnerability
+// r.URL.Path directly would make the label set unbounded. Every 404 from a vulnerability
 // scanner would mint a new time series, and Prometheus would fall over during exactly the
 // incident you added the metric to diagnose.
 func routeLabel(path string) string {
@@ -139,7 +139,7 @@ func (s *server) handleRoot(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// Liveness answers "is this process wedged?" — nothing more. It deliberately ignores
+// Liveness answers "is this process wedged?" and nothing more. It deliberately ignores
 // draining state and every downstream dependency: a liveness probe that fails because
 // the database is down turns a database outage into a cluster-wide restart loop.
 func (s *server) handleLive(w http.ResponseWriter, r *http.Request) {
@@ -204,7 +204,7 @@ func main() {
 	}
 
 	// SIGTERM is what Kubernetes sends. It reaches this process only because the image
-	// uses exec-form ENTRYPOINT — under shell form, PID 1 is /bin/sh and the signal is
+	// uses exec-form ENTRYPOINT. Under shell form, PID 1 is /bin/sh and the signal is
 	// swallowed, so every pod would die on the 30s kill timeout instead of draining.
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
@@ -223,7 +223,7 @@ func main() {
 	//
 	//  1. Fail readiness, so the endpoint controller starts removing this pod.
 	//  2. KEEP SERVING for drainDelay. Endpoint removal is eventually consistent across
-	//     kube-proxy on every node; traffic keeps arriving for a second or two after the
+	//     kube-proxy on every node. Traffic keeps arriving for a second or two after the
 	//     pod is marked unready. Exiting immediately here is the most common cause of
 	//     502s during a rolling deploy.
 	//  3. Only then stop accepting new connections and wait for in-flight requests.

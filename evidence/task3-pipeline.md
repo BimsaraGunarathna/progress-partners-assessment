@@ -1,9 +1,9 @@
-# Evidence — Task 3: CI/CD
+# Task 3 evidence: CI/CD
 
 The workflows target GitHub-hosted runners with OIDC into AWS, so the AWS-facing jobs
-cannot execute here. Everything that does **not** need a cloud account was run locally —
-which is most of the pipeline's actual verification value, and is exactly why `ci.yml` was
-written to need no credentials.
+cannot execute here. Everything that does **not** need a cloud account was run locally.
+That covers most of the pipeline's actual verification value, and it's exactly why `ci.yml`
+was written to need no credentials.
 
 ## Gates run locally, with real results
 
@@ -40,7 +40,7 @@ checkout-api:1.0.0 (debian 12.15)  [os-pkgs/debian]     pkgs=4   vulns=0
 app/checkout-api                   [lang-pkgs/gobinary] pkgs=11  vulns=0
 ```
 
-Four OS packages total — that is what distroless buys. The 11 Go modules compiled into the
+Four OS packages total. That is what distroless buys. The 11 Go modules compiled into the
 binary are scanned too, which is the half people forget: a clean base image says nothing
 about the dependencies inside the binary.
 
@@ -59,7 +59,7 @@ AWS-0040 (CRITICAL): Public cluster access is enabled.
 AWS-0041 (CRITICAL): Cluster allows access from a public CIDR: 203.0.113.0/24
 ```
 
-Fixed rather than added to an ignore file — dev is now private like the other
+Fixed rather than added to an ignore file. Dev is now private like the other
 environments, reached over SSM port forwarding. Suppressing it would have been defensible
 in a sentence and wrong: an office CIDR is still a public route to a Kubernetes API
 server, and a control relaxed in dev is a control nobody has exercised before prod needs
@@ -67,8 +67,8 @@ it.
 
 ## Supply-chain controls, verifiable in the files
 
-Every `uses:` in every workflow is pinned by immutable reference — a full commit SHA for
-actions, an image digest for the two container actions:
+Every `uses:` in every workflow is pinned by immutable reference, a full commit SHA for
+actions and an image digest for the two container actions:
 
 ```
 $ grep -rhoE "uses: [^ ]+" .github/workflows/ | grep -vE "@(sha256:[0-9a-f]{64}|[0-9a-f]{40})$"
@@ -83,7 +83,7 @@ grep -rhoE "uses: [^ ]+" .github/workflows/ | grep -v "@[0-9a-f]{40}" | grep -v 
 ```
 
 Two defects. `grep -v` without `-E` is a *basic* regular expression, where `{40}` is a
-literal brace sequence rather than a repetition count — so the filter matched nothing and
+literal brace sequence rather than a repetition count, so the filter matched nothing and
 every line passed through. Run as printed it emits 38 lines, not the "(empty)" that was
 recorded next to it. And `grep -v docker://` excluded exactly the two lines that were not
 pinned:
@@ -101,8 +101,8 @@ a tag rather than skipping it.
 The lesson is the one this whole task is about: **a verification step that cannot fail is
 not a verification step.** It reads as evidence, occupies the space where evidence would
 go, and is worse than nothing because it stops anyone looking. The same class of defect
-appears twice more in this repository — a Prometheus alert that could never fire, and a
-plan artifact that was uploaded but never consumed — and all three were found by
+appears twice more in this repository (a Prometheus alert that could never fire, and a
+plan artifact that was uploaded but never consumed), and all three were found by
 executing the claim rather than reading it.
 
 Action SHAs are checked against the upstream repositories rather than assumed:
@@ -122,8 +122,8 @@ OK    aquasecurity/trivy-action@273653327810   OK    hashicorp/setup-terraform@b
 15 of 15 resolve. A pinned SHA that does not exist is a pipeline that fails on first run,
 which is the other way a copied-in pin goes wrong.
 
-Tags are mutable — whoever controls an action repository can repoint `v4` at new code that
-then runs with whatever permissions the workflow grants. That is not hypothetical; it is
+Tags are mutable. Whoever controls an action repository can repoint `v4` at new code that
+then runs with whatever permissions the workflow grants. That is not hypothetical. It is
 how the `tj-actions/changed-files` compromise worked in March 2025.
 
 The same reasoning now covers the one binary the pipeline downloads: `kubeconform` is
@@ -133,11 +133,11 @@ token undoes the pinning everywhere else.
 
 | Control | Implementation |
 |---|---|
-| No static AWS credentials | OIDC federation; nothing long-lived in repository secrets |
+| No static AWS credentials | OIDC federation, nothing long-lived in repository secrets |
 | Least-privilege CI identity | Separate read-only *plan* role and write *apply* role |
 | Token scope | `permissions: {}` at workflow level, granted per job |
-| Build integrity | One build, one digest; the image scanned is the image signed and deployed |
-| Provenance | SLSA provenance + SBOM attached at push; cosign keyless signature after the scan passes |
+| Build integrity | One build, one digest. The image scanned is the image signed and deployed |
+| Provenance | SLSA provenance + SBOM attached at push, cosign keyless signature after the scan passes |
 | Deploy integrity | `cosign verify` immediately before the prod deploy |
 | Immutability | Deploys reference `@sha256:...`, never a tag; ECR set to `IMMUTABLE` |
 | Human gate | Prod apply approves a **plan**, prod deploy approves a **digest** |
@@ -147,7 +147,7 @@ token undoes the pinning everywhere else.
 
 The first version of `cd.yml` built the image twice: once with `load: true` to scan it,
 then again with `push: true, provenance: true, sbom: true` to publish it. Different
-exporters produce different manifests, so those are two different digests — the artefact
+exporters produce different manifests, so those are two different digests. The artefact
 that was scanned was not the artefact that was signed and deployed, while the comment at
 the top of the file claimed they were bit-for-bit identical.
 
@@ -170,7 +170,7 @@ without it the job reports success the moment the API accepts the new spec, whet
 a single pod ever becomes ready. With it, a failed rollout fails the job and triggers the
 rollback step.
 
-The smoke test is what `rollout status` cannot cover — it proves the **Service** routes to
+The smoke test is what `rollout status` cannot cover. It proves the **Service** routes to
 the new pods, where readiness only proves the pods answer. It also has to satisfy the
 namespace's own controls, and originally did not: a bare `kubectl run` in a `restricted`
 namespace is rejected by admission for want of a `seccompProfile`, and would then have
@@ -185,7 +185,7 @@ waits on a build that might itself be broken. Two things had to be fixed for tha
 true rather than merely intended:
 
 - `deploy-prod` had `needs: [build, deploy-dev]` and no `if:` condition. A rollback skips
-  `build`, and a skipped dependency skips the dependent job — so the rollback path reached
+  `build`, and a skipped dependency skips the dependent job, so the rollback path reached
   dev and stopped, leaving production on exactly the version it was invoked to escape.
 - The registry hostname came from `needs.build.outputs.registry`. A skipped job's outputs
   are empty strings, so the command became
@@ -198,10 +198,11 @@ them and the reason the rollback path deserves the same scrutiny as the happy pa
 ## Not demonstrated
 
 - **No workflow run exists**, because the repository has not been pushed and there is no
-  AWS account to federate into. The YAML is validated and the logic is reviewable; it has
-  not produced a green check. Every job that does not need a cloud account was run
+  AWS account to federate into. The YAML is validated and the logic is reviewable, but it
+  has not produced a green check. Every job that does not need a cloud account was run
   locally, which is what the section at the top of this page is.
-- **`cosign sign` was not executed** — keyless signing needs a real workflow OIDC identity.
+- **`cosign sign` was not executed**, because keyless signing needs a real workflow OIDC
+  identity.
 - **The plan-comment step** is written and unexercised.
 - **The deploy jobs cannot run on a GitHub-hosted runner**, because every environment's
   Kubernetes API endpoint is private. They are labelled for a self-hosted runner inside

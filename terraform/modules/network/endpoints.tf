@@ -1,9 +1,9 @@
 # VPC endpoints. Two reasons, and the second one pays for the first:
 #
-#   1. Security — traffic to S3, ECR, KMS, Secrets Manager and CloudWatch never leaves
+#   1. Security. Traffic to S3, ECR, KMS, Secrets Manager and CloudWatch never leaves
 #      the AWS network, which is what lets the private tier have a near-empty egress
 #      allow-list (ADR-0004).
-#   2. Cost — ECR image pulls are the largest source of NAT data-processing charges on a
+#   2. Cost. ECR image pulls are the largest source of NAT data-processing charges on a
 #      Kubernetes cluster. A gateway endpoint for S3 is free and removes most of it,
 #      because ECR layers are stored in S3.
 
@@ -11,7 +11,7 @@
 #
 # The policy is the part that is easy to leave off and expensive to leave off. An
 # endpoint with no policy allows every S3 action against every bucket in every AWS
-# account — so the data tier, which has deliberately no route to the internet, still has
+# account, so the data tier, which has deliberately no route to the internet, still has
 # a fully working path to `PutObject` into an attacker's bucket. Closing the internet
 # route and then attaching an unrestricted S3 endpoint to the same route table reopens
 # the exfiltration path the subnet design exists to close (ADR-0004 layer 1).
@@ -50,7 +50,7 @@ data "aws_iam_policy_document" "s3_endpoint" {
   }
 
   # ECR stores image layers in AWS-owned S3 buckets, so an account-scoped policy alone
-  # breaks every image pull in the cluster — with a failure that looks like a registry
+  # breaks every image pull in the cluster, with a failure that looks like a registry
   # problem rather than a policy one. Read-only, and only those buckets.
   statement {
     effect  = "Allow"
@@ -78,7 +78,7 @@ locals {
     "sts",            # pod identity / role assumption
     "logs",           # container logs without crossing NAT
     "ssm",            # node access without port 22
-    "ssmmessages",    # ditto — SSM needs all three
+    "ssmmessages",    # ditto, SSM needs all three
     "ec2messages",
   ]) : toset([])
 }
@@ -96,7 +96,7 @@ resource "aws_vpc_security_group_ingress_rule" "endpoints_https" {
   description       = "HTTPS from within the VPC"
 
   # A CIDR rule is correct here rather than a source-SG reference: the callers are every
-  # workload in the VPC, and the CIDR is the VPC's own — it cannot widen beyond it.
+  # workload in the VPC, and the CIDR is the VPC's own, so it cannot widen beyond it.
   cidr_ipv4   = aws_vpc.this.cidr_block
   from_port   = 443
   to_port     = 443

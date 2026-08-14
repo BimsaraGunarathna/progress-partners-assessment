@@ -24,7 +24,7 @@ spec:
         app.kubernetes.io/name: checkout-api
       annotations:
         # Annotation-based discovery. In a cluster running the Prometheus Operator this
-        # would be a ServiceMonitor instead; annotations keep the dependency to zero,
+        # would be a ServiceMonitor instead. Annotations keep the dependency to zero,
         # which is what makes this deployable on any cluster.
         prometheus.io/scrape: "true"
         prometheus.io/port: "8080"
@@ -58,8 +58,8 @@ spec:
 
       containers:
         - name: checkout-api
-          # Overwritten by CI with an immutable digest reference — see cd.yml. A tag can
-          # be repointed at different content; a digest cannot.
+          # Overwritten by CI with an immutable digest reference. See cd.yml. A tag can
+          # be repointed at different content. A digest cannot.
           image: checkout-api:1.0.0
           imagePullPolicy: IfNotPresent
 
@@ -69,7 +69,7 @@ spec:
 
           env:
             # No VERSION here on purpose. The Dockerfile bakes it at build time from the
-            # commit SHA, and an env var in the manifest overrides that — so setting it
+            # commit SHA, and an env var in the manifest overrides that, so setting it
             # here pinned every pod to reporting "1.0.0" forever, no matter which digest
             # was actually deployed. The `set image` in cd.yml changes the image and
             # nothing else, so the version a pod reports has to come from the image.
@@ -93,7 +93,7 @@ spec:
             limits:
               # No CPU limit, deliberately. A CPU limit throttles via CFS quota and adds
               # tail latency precisely under load, which is when the 200ms p99 objective
-              # is hardest to hold. Requests plus the HPA control capacity; the limit
+              # is hardest to hold. Requests plus the HPA control capacity. The limit
               # only degrades the p99 it is meant to protect.
               memory: 128Mi
 

@@ -15,7 +15,7 @@ VERSION         ?= 1.0.0
 KUBECONFIG_PATH ?= .local/kubeconfig
 
 # Every AWS-facing target runs with these. The Terraform itself contains no
-# emulator-specific configuration — pointing it at the emulator is entirely environment,
+# emulator-specific configuration. Pointing it at the emulator is entirely environment,
 # which is what makes the identical code applicable to real AWS.
 AWS_ENV = AWS_ENDPOINT_URL=http://localhost:$(FLOCI_HOST_PORT) \
           AWS_ACCESS_KEY_ID=test \
@@ -88,8 +88,8 @@ observability: ## Install Prometheus, Alertmanager and the alert rules
 logging: ## Install Fluent Bit, shipping container logs to CloudWatch Logs
 	KUBECONFIG=$(KUBECONFIG_PATH) kubectl apply -k k8s/logging
 	# The emulator's bridge IP is not stable across docker restarts, so the manifest's
-	# default is corrected here from a live inspect — the one deploy-time value the
-	# manifests cannot know. On real AWS this step disappears with the variable itself;
+	# default is corrected here from a live inspect, the one deploy-time value the
+	# manifests cannot know. On real AWS this step disappears with the variable itself.
 	# k8s/logging-prod sets the real endpoint and drops the placeholder credentials.
 	KUBECONFIG=$(KUBECONFIG_PATH) kubectl -n logging set env daemonset/fluent-bit \
 		AWS_LOGS_HOST=$$(docker inspect pp-floci --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}')
@@ -110,9 +110,9 @@ fmt: ## Check formatting of Go and Terraform
 validate: ## terraform validate every root module, no credentials needed
 	# TF_DATA_DIR into a scratch directory so this never reuses a .terraform left behind
 	# by an earlier `apply`. Without it, `init -backend=false` still finds the previously
-	# initialised S3 backend and prints a wall of NoSuchBucket errors before succeeding —
-	# alarming, unrelated to the validation, and invisible in CI, which always runs on a
-	# fresh checkout. A local gate that looks broken is a local gate nobody runs.
+	# initialised S3 backend and prints a wall of NoSuchBucket errors before succeeding.
+	# That's alarming, unrelated to the validation, and invisible in CI, which always runs
+	# on a fresh checkout. A local gate that looks broken is a local gate nobody runs.
 	@for d in terraform/bootstrap terraform/envs/*; do \
 		echo "==> $$d"; \
 		tmp=$$(mktemp -d); \
@@ -123,7 +123,7 @@ validate: ## terraform validate every root module, no credentials needed
 
 # Digests, matching the workflows exactly. A local gate running a different version of the
 # scanner from the one in CI is a gate that disagrees with CI, which is worse than not
-# having it — the failure shows up only after the push.
+# having it, because the failure shows up only after the push.
 HADOLINT := hadolint/hadolint@sha256:30a8fd2e785ab6176eed53f74769e04f125afb2f74a6c52aef7d463583b6d45e
 TRIVY    := aquasec/trivy@sha256:7cced7cae583819fc7806d4cbc0dbbc7cad18b99f7d3e235192e6da8c091045c
 PROMTOOL := prom/prometheus@sha256:6559acbd5d770b15bb3c954629ce190ac3cbbdb2b7f1c30f0385c4e05104e218
@@ -134,7 +134,7 @@ scan: image ## Run the same security gates CI runs
 	docker run --rm -i $(HADOLINT) hadolint - < app/Dockerfile
 	# --db-repository pins the vulnerability database to ghcr.io. Trivy's default first
 	# choice is mirror.gcr.io, which was returning 404 on the DB layer while this was
-	# written — a scanner that cannot fetch its database exits non-zero and looks exactly
+	# written. A scanner that cannot fetch its database exits non-zero and looks exactly
 	# like a finding. The named volume keeps the DB between runs so a repeat `make verify`
 	# does not re-download ~500MB, and does not fail when the registry has a bad day.
 	docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v pp-trivy-cache:/root/.cache/trivy $(TRIVY) \
@@ -163,7 +163,7 @@ manifests: ## Render every kustomization, so a broken overlay fails here and not
 	@echo "manifests render"
 
 .PHONY: tidy
-tidy: ## Fail if go.mod/go.sum are not tidy — the same check CI runs
+tidy: ## Fail if go.mod/go.sum are not tidy, the same check CI runs
 	cd app && go mod verify && go mod tidy && git diff --exit-code go.mod go.sum
 
 .PHONY: secrets

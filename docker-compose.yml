@@ -1,20 +1,20 @@
 # Local AWS emulator.
 #
 # Floci (MIT, https://floci.io) serves the AWS APIs on :4566 and backs `aws_eks_cluster`
-# with a real k3s container — so the cluster this repository provisions is a genuine
+# with a real k3s container, so the cluster this repository provisions is a genuine
 # Kubernetes control plane, not a stubbed API response.
 #
-# Why an emulator at all: see the README. Short version — a take-home should not require
+# Why an emulator at all: see the README. Short version: a take-home should not require
 # a reviewer to have an AWS account, and it should not put a spend on anyone's card.
 
 # Pinned by digest, like every other image in this repository. `:latest` on the one
 # component the whole reproduction claim rests on would mean "reproducible against
-# whatever floci published this morning" — and the README's central argument is that a
+# whatever floci published this morning", and the README's central argument is that a
 # reviewer can re-run these results, not merely a similar set of them.
 #
-# The two things this container gets that nothing else here does — the Docker socket, and
-# root — are worth stating rather than burying. It needs the socket because
-# `aws_eks_cluster` starts a real k3s container and ECR starts a registry; a container
+# The two things this container gets that nothing else here does (the Docker socket, and
+# root) are worth stating rather than burying. It needs the socket because
+# `aws_eks_cluster` starts a real k3s container and ECR starts a registry. A container
 # with the host socket is effectively host root, so this belongs on a development machine
 # and nowhere near a shared runner. That is a property of local AWS emulators generally,
 # not of floci specifically.
@@ -31,7 +31,7 @@ services:
       # assessment. Switch to `persistent` to survive restarts.
       FLOCI_STORAGE_MODE: memory
     volumes:
-      # Needed for the services that start real containers — EKS (k3s), Lambda, ECR.
+      # Needed for the services that start real containers: EKS (k3s), Lambda, ECR.
       - /var/run/docker.sock:/var/run/docker.sock
     user: root
     healthcheck:
