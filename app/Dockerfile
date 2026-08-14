@@ -2,8 +2,8 @@
 #
 # Multi-stage build for checkout-api.
 #
-# Both stages are pinned by digest, not by tag. `golang:1.26-alpine` is a moving target —
-# the same Dockerfile would produce different images on different days, which defeats
+# Both stages are pinned by digest, not by tag. `golang:1.26-alpine` is a moving target,
+# so the same Dockerfile would produce different images on different days. That defeats
 # reproducible builds and means an image scan result has no defined shelf life. Renovate
 # or Dependabot raises a PR when the digest moves, so the update is reviewed rather than
 # absorbed silently.
@@ -26,7 +26,7 @@ ARG VERSION=dev
 # distroless image with no libc at all.
 #   -trimpath   strips local filesystem paths, so the binary does not leak build-host
 #               directory structure and the build is reproducible
-#   -s -w       drops the symbol table and DWARF data — smaller image, and less for an
+#   -s -w       drops the symbol table and DWARF data: smaller image, and less for an
 #               attacker with RCE to work with
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
@@ -42,14 +42,14 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 # --- runtime ----------------------------------------------------------------------
 #
 # distroless/static: no shell, no package manager, no libc, ~2MB base. There is nothing
-# in this image for an attacker who achieves RCE to pivot with — no sh, no curl, no wget.
+# in this image for an attacker who achieves RCE to pivot with: no sh, no curl, no wget.
 # That is worth more than any runtime scanning.
 FROM gcr.io/distroless/static-debian12@sha256:1b7b9f0f0e0a1d2155f531db587cc48ec26aaf97ab64364225f5bf18a054e66a
 
 COPY --from=build /out/checkout-api /app/checkout-api
 
 # nonroot is uid 65532, baked into the base image. Declared numerically as well as by
-# name because Kubernetes `runAsNonRoot` validates the numeric uid — with only a
+# name because Kubernetes `runAsNonRoot` validates the numeric uid. With only a
 # username, the kubelet cannot verify it is not root and refuses to start the pod.
 USER 65532:65532
 
@@ -64,8 +64,8 @@ ENV VERSION=${VERSION}
 # security regression for no gain.
 
 # Exec form, so the binary is PID 1 and receives SIGTERM directly. Under shell form
-# (ENTRYPOINT /app/checkout-api) PID 1 would be /bin/sh, which does not forward signals —
-# every pod would ignore SIGTERM and be SIGKILLed at the 30s grace deadline, dropping
+# (ENTRYPOINT /app/checkout-api) PID 1 would be /bin/sh, which does not forward signals.
+# Every pod would ignore SIGTERM and be SIGKILLed at the 30s grace deadline, dropping
 # in-flight requests on every deploy. This one bracket is the difference between a
 # graceful rollout and a rollout that 502s.
 ENTRYPOINT ["/app/checkout-api"]

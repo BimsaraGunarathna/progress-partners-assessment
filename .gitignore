@@ -1,4 +1,4 @@
-# Interview prep — never part of the submission
+# Interview prep: never part of the submission
 question/
 answers/
 
@@ -15,7 +15,7 @@ override.tf.json
 .terraformrc
 terraform.rc
 
-# Provider lock files ARE committed on purpose — pinned provider hashes are a
+# Provider lock files ARE committed on purpose, because pinned provider hashes are a
 # supply-chain control, not build noise. Do not add .terraform.lock.hcl here.
 
 # Variable files carry account IDs and CIDRs; the checked-in *.auto.tfvars for

@@ -1,9 +1,9 @@
 # Everything not needed to compile the binary. This is a security control as much as a
 # build-speed one: whatever enters the build context can end up in a layer, and layers
-# are readable by anyone who can pull the image — including deleted files, because
+# are readable by anyone who can pull the image, including deleted files, because
 # deleting in a later layer does not remove the data from the earlier one.
 
-# Secrets and local environment — the reason this file matters
+# Secrets and local environment: the reason this file matters
 .env
 .env.*
 *.pem
