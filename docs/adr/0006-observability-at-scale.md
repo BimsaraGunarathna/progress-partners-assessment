@@ -68,19 +68,18 @@ team that pages are noise.
 message. These go on **traces and exemplars**, where high cardinality is the point.
 
 - Route labels are the **matched route template** (`/users/:id`), never the raw path.
-- **Budget: 10,000 active series per service.** Not enforced in this repository — there is no metrics linter
-  in CI, and it would not be worth much if there were, since active series are a property of a *running*
-  service under real traffic, not of the source. The check that matters queries Prometheus after deployment:
-  a scheduled job over `count by (job) ({__name__=~".+"})`, alerting when a service crosses its budget and
-  attributing growth to the deploy that caused it. What the application enforces today is the input side —
-  `routeLabel()` in `app/main.go` maps any unrecognised path to `other`, so an unbounded URL space cannot
-  become unbounded series, and there is a test for it.
+- **Budget: 10,000 active series per service.** Not enforced in this repository, and a CI linter would not
+  help: active series are a property of a *running* service under real traffic, not of the source. The check
+  that matters is a scheduled job over `count by (job) ({__name__=~".+"})` after deployment, alerting on a
+  service crossing budget and attributing growth to the deploy. What the application enforces today is the
+  input side — `routeLabel()` in `app/main.go` maps any unrecognised path to `other`, so an unbounded URL
+  space cannot become unbounded series, and there is a test for it.
 - An exemplar links a latency histogram bucket to a trace, so "which request was slow?" is a click, without
   ever putting a request ID in a label.
 
 The arithmetic: 40 services at 10,000 series is 400,000 series, roughly 3 GB of Prometheus memory and ~2.3
 billion samples/day at a 15-second scrape. One unbounded label multiplies that by the size of the unbounded
-set, which is why the *banned label list* is a hard review rule even though the numeric budget is not
+set — which is why the *banned label list* is a hard review rule even though the numeric budget is not
 automated.
 
 ### Traces and logs
@@ -97,32 +96,32 @@ automated.
 
 ## Consequences
 
-- **SLO alerting is harder to set up** and needs the team to agree a target, which is a product negotiation
-  as much as a technical one. That negotiation is the valuable part.
+- **SLO alerting needs the team to agree a target**, which is a product negotiation as much as a technical
+  one. That negotiation is the valuable part.
 - **A 99.9% SLO permits 43 minutes of downtime a month**, and the team must be willing to spend it. An error
   budget nobody may consume is a 100% SLO with extra ceremony.
 - **The cardinality budget blocks people at the worst moment** — mid-incident, when someone wants one more
-  label to find the bad tenant. It will feel obstructive and is meant to; the escape hatch is a trace or an
-  exemplar, which is why they are mandatory. The budget is a review standard here, not an automated gate.
+  label to find the bad tenant. It is meant to; the escape hatch is a trace or an exemplar, which is why
+  they are mandatory. Here the budget is a review standard, not an automated gate.
 - **Tail-based sampling needs a stateful collector tier** that buffers spans until a trace completes. Real
   infrastructure, real cost.
 
 ## Rejected alternatives
 
-**Threshold alerting on the golden signals.** Simple, universally understood, fine at low volume. It cannot
-distinguish a blip from a sustained failure, so it either pages constantly or is set so wide it misses real
-degradation — and it gives the responder no sense of urgency. Burn rate does.
+**Threshold alerting on the golden signals.** Fine at low volume, but it cannot distinguish a blip from a
+sustained failure, so it either pages constantly or is set so wide it misses real degradation — and it gives
+the responder no sense of urgency. Burn rate does.
 
-**CloudWatch alone.** Fewer moving parts and where infrastructure metrics already are, which is why we still
-send infrastructure metrics and logs there. Rejected as the primary application-metrics system: burn-rate
-queries are awkward without PromQL, custom metrics get expensive at this cardinality, and every Kubernetes
-exporter speaks Prometheus. We use both deliberately, and the README says which goes where.
+**CloudWatch alone.** Fewer moving parts, and where infrastructure metrics already are, which is why we
+still send those and logs there. Rejected as the primary application-metrics system: burn-rate queries are
+awkward without PromQL, custom metrics get expensive at this cardinality, and every Kubernetes exporter
+speaks Prometheus. We use both deliberately, and the README says which goes where.
 
 **Full managed observability (Datadog, New Relic).** Genuinely better product, would save weeks. Rejected on
 unit economics for a low-ARPU consumer business ([A8](../architecture.md#1-assumptions)): per-host and
 per-custom-metric pricing across a fleet scaling to 34+ nodes, at these cardinality volumes, becomes a
-top-five infrastructure line item — and it scales with exactly the thing we want engineers to add freely.
-Worth re-costing at a specific headcount and fleet size rather than dismissing permanently.
+top-five line item — and it prices exactly the thing we want engineers to add freely. Worth re-costing at a
+specific headcount and fleet size rather than dismissing permanently.
 
 **ELK as the alerting substrate.** Rejected on cost and latency: log-based alerting at 10,000 rps means
 indexing everything to ask questions a counter answers for free, and the alert arrives after the indexing

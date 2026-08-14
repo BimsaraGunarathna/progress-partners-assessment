@@ -101,12 +101,12 @@ the peering request two years out.
 - **Cilium replaces the VPC CNI**, so networking leaves the AWS default path — costing AWS support's
   familiarity, gaining NetworkPolicy, Hubble and WireGuard without sidecars. Biggest bet here.
 - **Overlay mode gives up pod-IP routability** — the four things above, plus VXLAN's ~50 bytes of
-  encapsulation (node MTU must accommodate it or large responses fragment) and no curling a pod directly
-  from an EC2 box, only the Service. Moving to ENI IPAM later is a cluster rebuild, not a flag.
+  encapsulation (node MTU must fit it or large responses fragment) and no curling a pod from an EC2 box,
+  only the Service. Moving to ENI IPAM later is a cluster rebuild, not a flag.
 - **Nothing installs Cilium in this repository.** Like ingress-nginx and cert-manager it layers on top of
   the Terraform, so the clusters this code provisions have no CNI until it is installed.
-- **SSM instead of SSH** means broken SSM leaves no shell. Accepted: nodes are cattle, and the recovery path
-  is to replace one, not log into it.
+- **SSM instead of SSH** means broken SSM leaves no shell. Accepted: nodes are cattle, so the recovery path
+  is to replace one.
 - **VPC endpoints cost ~$7.50/month each per AZ**, ~$130/month across 3 AZs — still ahead once ECR pulls
   stop crossing NAT.
 
@@ -114,14 +114,14 @@ the peering request two years out.
 
 **Istio (or any sidecar mesh).** Gives per-workload mTLS, L7 policy and
 [ADR-0002](0002-service-communication.md)'s retry/timeout behaviour in one package. Rejected on overhead: at
-~100 pods peak, a sidecar at 100m CPU and 100 MiB is **~10 vCPU and ~10 GiB of pure infrastructure**, about
-three of our 34 nodes running nothing but proxies, plus two extra hops inside a 200 ms p99 budget.
-Reconsider at ~20+ services, or if per-workload mTLS becomes a hard audit requirement — ambient mesh removes
-much of this objection and is what I would re-evaluate in six months.
+~100 pods peak, a sidecar at 100m CPU and 100 MiB is **~10 vCPU and ~10 GiB of pure infrastructure** — three
+of our 34 nodes running nothing but proxies — plus two extra hops inside a 200 ms p99 budget. Reconsider at
+~20+ services or if per-workload mTLS becomes a hard audit requirement; ambient mesh removes much of this
+objection and is what I would re-evaluate in six months.
 
-**Security groups for pods instead of NetworkPolicy.** Rejected because it is capped by branch ENIs per
-node, cannot express "this namespace may not talk to that namespace", and ties pod identity to an AWS
-construct absent from local and CI, so nobody can test a policy before production.
+**Security groups for pods instead of NetworkPolicy.** Capped by branch ENIs per node, cannot express "this
+namespace may not talk to that namespace", and ties pod identity to an AWS construct absent from local and
+CI, so nobody can test a policy before production.
 
 **Wildcard IAM with permission boundaries.** A boundary limits *maximum* privilege, not actual privilege,
 and the audit question is what the role can do. IAM Access Analyzer generates tight policies from CloudTrail
