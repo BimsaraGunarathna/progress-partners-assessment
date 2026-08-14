@@ -7,13 +7,12 @@
 At 10,000 rps, two things break that work fine at 100 rps.
 
 **Threshold alerts stop meaning anything.** "Error rate > 1%" fires at 3am on a 30-second blip that consumed
-0.07% of the month's error budget. After the third false page the team mutes the channel, and the alert that
-mattered arrives in a muted channel.
+0.07% of the month's error budget, and after the third false page the alert that mattered arrives in a muted
+channel.
 
-**Metrics cost real money, and the cost is cardinality, not volume.** Prometheus charges roughly 8 KB of
-memory per active series. One well-meaning `user_id` label on a request counter, across millions of users,
-is not a large metric — it is an unbounded one, and it takes the monitoring system down during the incident
-it was added to diagnose.
+**Metrics cost money, and the cost is cardinality, not volume.** Prometheus charges roughly 8 KB of memory
+per active series, so one `user_id` label on a request counter across millions of users is not a large
+metric but an unbounded one — and it takes monitoring down during the incident it was added to diagnose.
 
 ## Decision
 
@@ -36,21 +35,21 @@ Multi-window, multi-burn-rate, because the burn rate tells the responder how lon
 The short second window stops a resolved spike from paging ten minutes after it ended. A slow burn is a real
 problem and a *working hours* problem; encoding that distinction is most of what "actionable" means.
 
-**Every alert carries a `runbook_url` annotation, and CI fails if it does not.** An alert whose runbook does
-not exist trains people to ignore alerts. Enforced by
-[`scripts/check-runbooks.sh`](../../scripts/check-runbooks.sh), which fails on a missing `runbook_url` and
-on one pointing at a file not in the tree. See [`docs/runbooks/`](../runbooks/).
+**Every alert carries a `runbook_url`, and CI fails if it does not** — an alert whose runbook does not exist
+trains people to ignore alerts. [`scripts/check-runbooks.sh`](../../scripts/check-runbooks.sh) fails on a
+missing `runbook_url` and on one pointing at a file not in the tree. See
+[`docs/runbooks/`](../runbooks/).
 
 **Alert expressions are unit-tested, not eyeballed.** `promtool test rules` runs in CI against
-[`slo.rules.test.yml`](../../k8s/observability/rules/slo.rules.test.yml). Not ceremony: `health=ok` in the
-Prometheus UI means an expression parses, not that it can ever produce a result, so an alert over a metric
-that does not exist — or one whose aggregation returns an empty vector in the exact failure it was written
-for — reports healthy and stays silent forever. Both bugs occurred here and both are now tests.
+[`slo.rules.test.yml`](../../k8s/observability/rules/slo.rules.test.yml). `health=ok` in the Prometheus UI
+means an expression parses, not that it can ever produce a result, so an alert over a missing metric — or
+one whose aggregation returns an empty vector in the exact failure it was written for — reports healthy and
+stays silent forever. Both bugs occurred here and both are now tests.
 
 ### The four non-obvious SLIs that page
 
-The golden signals are table stakes. These are what this architecture specifically needs, each traceable to
-the decision that created the risk:
+The golden signals are table stakes. These are what this architecture needs, each traceable to the decision
+that created the risk:
 
 | SLI | Threshold | Why it pages | From |
 |---|---|---|---|
@@ -60,8 +59,8 @@ the decision that created the risk:
 | **KMS throttling / data-key cache miss rate** | Any throttle | Shared account quota; PII writes fail closed, which is correct and also an outage | [ADR-0003](0003-pii-encryption.md) |
 
 Saturation alerts — CPU, memory, disk — are **tickets, not pages**, except disk, which pages on projected
-full in 4 hours rather than on a percentage. "CPU > 80%" is a capacity conversation, and paging on it is the
-classic way to teach a team that pages are noise.
+full in 4 hours rather than on a percentage. "CPU > 80%" is a capacity conversation; paging on it teaches a
+team that pages are noise.
 
 ### Cardinality budget
 
