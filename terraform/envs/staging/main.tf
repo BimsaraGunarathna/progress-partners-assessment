@@ -25,12 +25,6 @@ module "network" {
   flow_log_retention_days    = 30
 }
 
-module "ecr" {
-  source = "../../modules/ecr"
-
-  name = "pp/checkout-api"
-}
-
 module "cluster" {
   source = "../../modules/cluster"
 
@@ -73,6 +67,3 @@ output "cluster_endpoint" {
   value = module.cluster.cluster_endpoint
 }
 
-output "ecr_repository_url" {
-  value = module.ecr.repository_url
-}

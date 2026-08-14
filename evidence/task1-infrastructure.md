@@ -52,17 +52,17 @@ plan-validated:
 
 | Environment | Result | AZs | NAT gateways | Nodes |
 |---|---|---|---|---|
-| dev | **applied**, then re-planned — 52 to add | 2 | 1 | SPOT `t4g.medium` |
-| staging | plan: 54 to add | 2 | 1 | SPOT `t4g.large` |
-| prod | plan: **66 to add** | 3 | **3** | ON_DEMAND `m7g.large`/`xlarge` |
+| dev | **applied**, then re-planned | 2 | 1 | SPOT `t4g.medium` |
+| staging | plan: 52 to add | 2 | 1 | SPOT `t4g.large` |
+| prod | plan: **64 to add** | 3 | **3** | ON_DEMAND `m7g.large`/`xlarge` |
 
 These counts were re-taken after the changes below, because they moved and a stale number
-is the easiest kind of false claim to leave in a document. The apply above captured 53 in
-dev; dev now plans 52 because `AmazonEKS_CNI_Policy` came off the node role along with the
-VPC CNI (ADR-0004). Staging and prod each gained the `coredns` and `kube-proxy` addon pins
-and lost the `vpc-cni` one, so they moved the other way. The apply output is left as it was
-captured rather than re-run — it is a record of what happened, not a claim about the
-current tree.
+is the easiest kind of false claim to leave in a document. Each environment then dropped
+two more when the ECR repository and its lifecycle policy moved out to `bootstrap` — see
+below, it was declared in all three roots at once. Earlier movement: `AmazonEKS_CNI_Policy`
+came off the node role with the VPC CNI (ADR-0004), while staging and prod gained the
+`coredns` and `kube-proxy` addon pins and lost the `vpc-cni` one. The apply output above is
+left as captured rather than re-run — it records what happened, not the current tree.
 
 The 12-resource gap between staging and prod is the third AZ, plus prod's NAT-per-AZ:
 
@@ -84,6 +84,40 @@ exactly that and did not add up to 12.
 
 That gap is the cost/availability trade-off made visible: two extra NAT gateways is
 ~$66/month, and it buys the property that losing one AZ does not take egress with it.
+
+## One registry, owned by bootstrap — a bug the plans hid
+
+`module "ecr"` was called from all three environment roots with the same
+`name = "pp/checkout-api"`, in one account and one region. `terraform validate` passes,
+`terraform plan` passes, and dev applied cleanly, because the collision only exists once a
+*second* environment applies:
+
+```
+$ terraform -chdir=terraform/bootstrap apply
+Error: creating ECR Repository (pp/checkout-api): RepositoryAlreadyExistsException:
+The repository with name 'pp/checkout-api' already exists in the registry with id '000000000000'
+```
+
+That is the error staging would have hit, reproduced here by moving the resource. Worse
+than the failed apply is the version that succeeds: three states each believing they own
+one repository, where `terraform destroy` in dev deletes the registry production pulls
+from.
+
+Per-environment repositories would fix the collision and break something more important.
+`cd.yml` builds an image once and promotes that digest — a repository per environment
+forces a rebuild or a cross-account copy at each promotion, and the artefact reaching
+production is no longer the one that was scanned and signed. So the registry is shared
+infrastructure and now lives in `terraform/bootstrap`, next to the state bucket, on the
+same argument: long-lived, shared, owned by no environment.
+
+```
+$ terraform -chdir=terraform/bootstrap state list | grep ecr
+module.ecr.aws_ecr_lifecycle_policy.this
+module.ecr.aws_ecr_repository.this
+
+$ terraform -chdir=terraform/envs/dev state list | grep -c aws_ecr_repository
+0
+```
 
 ## Data tier has no route to the internet
 

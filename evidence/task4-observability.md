@@ -124,8 +124,16 @@ The whole chain, verified: **application 5xx → scrape → recording rule → b
 `for` window → Alertmanager → severity-based route → pager, carrying a runbook URL.**
 
 Every alert carries a `runbook_url` pointing at a file in
-[`docs/runbooks/`](../docs/runbooks/) that actually exists. An alert whose runbook is a
-404 trains people to ignore alerts.
+[`docs/runbooks/`](../docs/runbooks/) that actually exists — `scripts/check-runbooks.sh`
+fails CI if one does not. An alert whose runbook is a 404 trains people to ignore alerts.
+
+One caveat if you are reading this from an archive rather than a clone: those annotations
+are absolute `https://github.com/BimsaraGunarathna/progress-partners-assessment/...` URLs,
+and that repository is not published, so they will 404 in a browser today. The check
+deliberately resolves them against the working tree instead of fetching them — CI should
+not need GitHub to be up to validate its own repository — so the files are all there under
+`docs/runbooks/`. On a published repository the annotation is correct as written; until
+then it names the destination rather than a live page.
 
 ## The alert that could never fire, and the proof it can now
 

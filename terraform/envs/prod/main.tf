@@ -28,13 +28,6 @@ module "network" {
   flow_log_retention_days    = 90
 }
 
-module "ecr" {
-  source = "../../modules/ecr"
-
-  name               = "pp/checkout-api"
-  tagged_image_count = 50 # deeper rollback history than the lower environments
-}
-
 module "cluster" {
   source = "../../modules/cluster"
 
@@ -76,10 +69,6 @@ output "cluster_name" {
 
 output "cluster_endpoint" {
   value = module.cluster.cluster_endpoint
-}
-
-output "ecr_repository_url" {
-  value = module.ecr.repository_url
 }
 
 output "nat_gateway_count" {

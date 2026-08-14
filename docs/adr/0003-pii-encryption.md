@@ -23,7 +23,7 @@ Encrypting each record with a direct KMS call, at 10,000 rps:
 | Added latency | A KMS round trip per record, inside a 200 ms p99 budget |
 
 Per-record KMS fails on cost, quota and latency at once. Envelope encryption with **data key caching** is
-not an optimisation here, it is the only workable shape.
+not an optimisation here; it is the only workable shape.
 
 ## Decision
 
@@ -59,7 +59,7 @@ At $1/key/month, key-per-service costs nothing worth optimising.
 |---|---|
 | User → CloudFront/ALB | TLS 1.2+ (1.3 preferred), ACM certs, HSTS |
 | ALB → pods | **Re-encrypted.** Terminating at the ALB and running the VPC in clear fails "in transit" once you take it literally |
-| Pod → pod | **mTLS**, identity from workload certificates — see [ADR-0004](0004-least-privilege-networking.md) for how, and its cost |
+| Pod → pod | **WireGuard transparent encryption** (Cilium), node-to-node. Encrypted, but *not* per-workload mutual authentication — the services handling tier-2 and tier-3 data add real mTLS with SPIFFE certificates on top. [ADR-0004](0004-least-privilege-networking.md) draws that line precisely, because conflating the two is how "we have mTLS" ends up in an audit response untrue |
 | Pod → RDS/Redis/MSK | TLS enforced server-side (`rds.force_ssl=1`) with certificate verification on, not `sslmode=require` |
 | Pod → AWS APIs | TLS over VPC endpoints, so it never leaves the AWS network |
 

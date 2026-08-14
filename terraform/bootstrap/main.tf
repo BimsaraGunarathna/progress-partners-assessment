@@ -124,3 +124,35 @@ output "state_kms_key_arn" {
   description = "KMS key encrypting state."
   value       = aws_kms_key.state.arn
 }
+
+# The container registry, here rather than per environment — and that placement is the
+# decision, not an accident of where the file grew.
+#
+# cd.yml builds an image once and promotes that exact digest from staging to production.
+# That only works if every environment pulls from the same registry: a per-environment
+# repository would force a rebuild or a cross-account copy at each promotion, and the
+# artefact that reached production would no longer be the artefact that was scanned and
+# signed. One repository is what makes "build once" true.
+#
+# It also fixes a real bug. This module used to be called from all three environment
+# roots with the same `name`, in one account and one region. The dev apply won; staging
+# and prod failed with RepositoryAlreadyExists, and had they run against separate state
+# in the same account, three states would each have believed they owned one repository —
+# where a `terraform destroy` in dev deletes the registry production pulls from.
+#
+# Shared, long-lived, and deliberately not owned by any environment: the same argument
+# that already put the state bucket in this module.
+module "ecr" {
+  source = "../modules/ecr"
+
+  name                 = "pp/checkout-api"
+  untagged_expiry_days = 3
+  tagged_image_count   = 15
+
+  tags = var.tags
+}
+
+output "ecr_repository_url" {
+  description = "Registry every environment pulls from. Images are promoted by digest, not rebuilt."
+  value       = module.ecr.repository_url
+}

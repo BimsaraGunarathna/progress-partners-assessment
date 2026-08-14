@@ -169,7 +169,8 @@ the traffic it protects.** Nine endpoints per environment is the right answer at
 | Every `uses:` pinned immutably — commit SHA for actions, digest for container actions | all workflows |
 | Downloaded binaries checksum-verified before execution | `ci.yml` (kubeconform) |
 | One build, one digest — the image scanned is the image signed and deployed | `cd.yml` |
-| SBOM and SLSA provenance attached; cosign keyless signing after the scan passes | `ci.yml`, `cd.yml` |
+| SBOM and SLSA provenance attached to the pushed image; cosign keyless signing after the scan passes | `cd.yml` |
+| SBOM generated for the PR build and kept as an artifact — that build never leaves the runner (`push: false`), so there is no image to attach it to | `ci.yml` |
 | Signature verified again immediately before the prod deploy | `cd.yml` |
 | Deploys reference an image **digest**, never a tag | `cd.yml` |
 | Prod **plan** approved by a human, then applied unchanged | `terraform.yml` |
