@@ -1,0 +1,99 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  # Expanded from the pod's environment at startup, which requires
+  # --enable-feature=expand-external-labels on the Prometheus process (see
+  # prometheus.yaml). These were literals (`cluster: pp-dev`) in a file that every
+  # environment shares, so deployed to prod every alert, every remote-write sample and
+  # every Alertmanager grouping key would have said `dev`. The variables come from the
+  # Deployment, and an overlay patches the Deployment: k8s/observability-prod.
+  external_labels:
+    cluster: ${CLUSTER}
+    environment: ${ENVIRONMENT}
+
+rule_files:
+  - /etc/prometheus/rules/*.yml
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["alertmanager.monitoring.svc.cluster.local:9093"]
+
+scrape_configs:
+  - job_name: kubernetes-pods
+    kubernetes_sd_configs:
+      - role: pod
+    relabel_configs:
+      # Opt-in scraping. Scraping every pod by default is how a monitoring system
+      # ends up ingesting a database's 40,000 series nobody asked for.
+      - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape]
+        action: keep
+        regex: "true"
+      - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_path]
+        action: replace
+        target_label: __metrics_path__
+        regex: (.+)
+      - source_labels: [__address__, __meta_kubernetes_pod_annotation_prometheus_io_port]
+        action: replace
+        target_label: __address__
+        regex: ([^:]+)(?::\d+)?;(\d+)
+        replacement: $1:$2
+      - source_labels: [__meta_kubernetes_namespace]
+        target_label: namespace
+      - source_labels: [__meta_kubernetes_pod_name]
+        target_label: pod
+      # Note what is NOT copied here: pod UID, container ID, node name. Each would be
+      # attached to every series from every pod, and pod names already churn on every
+      # deploy. ADR-0006's cardinality budget is enforced at ingestion, not only in
+      # the application.
+
+  # System metrics: the node's own view, from the kubelet. Task 4 asks for system metrics
+  # as well as application ones, and pod-level scraping cannot answer "is the node out of
+  # memory" or "is the disk filling", the questions that explain why the application
+  # metrics went strange.
+  - job_name: kubelet
+    kubernetes_sd_configs:
+      - role: node
+    scheme: https
+    authorization:
+      credentials_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+    tls_config:
+      # The kubelet serves a certificate signed for the node's own name by the cluster CA,
+      # which the CA bundle below cannot verify. Verifying the CA and skipping the hostname
+      # would be the better trade, but Prometheus has no such switch here.
+      ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+      insecure_skip_verify: true
+    relabel_configs:
+      - source_labels: [__meta_kubernetes_node_name]
+        target_label: node
+
+  # Per-container CPU, memory, network and filesystem, from cAdvisor inside the kubelet.
+  - job_name: cadvisor
+    kubernetes_sd_configs:
+      - role: node
+    scheme: https
+    metrics_path: /metrics/cadvisor
+    authorization:
+      credentials_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+    tls_config:
+      ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+      insecure_skip_verify: true
+    relabel_configs:
+      - source_labels: [__meta_kubernetes_node_name]
+        target_label: node
+    metric_relabel_configs:
+      # cAdvisor is the single largest cardinality source in a default install: a series
+      # per container per interface per filesystem device, and the ones dropped here are
+      # the ones nothing alerts on. ADR-0006's budget is a number to enforce, not admire.
+      - source_labels: [__name__]
+        action: drop
+        regex: container_(network_tcp_usage_total|network_udp_usage_total|tasks_state|memory_failures_total|blkio_device_usage_total)
+      # Pod-less container series are the per-cgroup rollups. The pod-level ones are what
+      # the alerts and the HPA reason about.
+      - source_labels: [__name__, pod]
+        action: drop
+        regex: container_.*;
+
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]

@@ -1,0 +1,191 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: alertmanager-config
+  namespace: monitoring
+data:
+  alertmanager.yml: |
+    global:
+      resolve_timeout: 5m
+
+    route:
+      receiver: tickets          # default: nobody gets woken up by accident
+      group_by: [alertname, namespace]
+      group_wait: 30s            # let related alerts arrive so one incident is one page
+      group_interval: 5m
+      repeat_interval: 4h
+
+      routes:
+        # The routing decision that makes alerts actionable: severity=page goes to the
+        # on-call pager, everything else goes to a queue that is worked during the day.
+        # ADR-0006 assigns that label per alert with a stated reason, so the routing is
+        # a consequence of the alert design rather than a separate opinion.
+        - matchers: [severity="page"]
+          receiver: pager
+          group_wait: 10s
+          repeat_interval: 1h
+
+    inhibit_rules:
+      # The intent these start from: if we cannot scrape a target, alerts derived from
+      # it are meaningless, so the responder should get one actionable page and not five
+      # restatements of it.
+      #
+      # That was written as ScrapeTargetDown suppressing every severity=page alert in the
+      # same namespace, which suppresses far more than it should. One pod out of twenty
+      # failing to scrape leaves nineteen still reporting, so a burn-rate page raised
+      # during a partial scrape failure is a real breach measured on real traffic. The old
+      # rule silenced it, and the outage hid behind a sick pod. The two rules below keep
+      # the intent and inhibit only what is genuinely derived from the missing scrape.
+
+      # Total absence is the case where "derived from missing data" is literally true.
+      # Every expression in slo.rules.yml reads series these targets produce, so with the
+      # targets gone the SLO alerts are arithmetic on nothing. ReplicasDegraded is the one
+      # that still fires regardless, out of its own vector(0) fallback, and it describes
+      # the same incident less usefully than "the service may be entirely gone".
+      - source_matchers: [alertname="NoScrapeTargets"]
+        target_matchers:
+          - alertname=~"ReplicasDegraded|ErrorBudgetBurnFast|ErrorBudgetBurnSlow|LatencyObjectiveBreached"
+        equal: [namespace]
+
+      # A single unscrapeable pod invalidates exactly one alert: the one that counts `up`
+      # samples. ReplicasDegraded cannot tell a pod that is down from a pod Prometheus
+      # merely cannot reach, so next to ScrapeTargetDown it is a restatement. The
+      # burn-rate and latency alerts are not suppressed here, because they are computed
+      # from the traffic the healthy pods are still serving.
+      #
+      # The limit, since this is still an inhibition and worth being honest about: one
+      # unscrapeable pod suppresses the replica ticket even if other replicas are
+      # genuinely gone at the same time. That is an acceptable trade because
+      # ScrapeTargetDown pages, so a responder is already on the namespace, and the
+      # suppressed alert is a ticket rather than the page.
+      - source_matchers: [alertname="ScrapeTargetDown"]
+        target_matchers: [alertname="ReplicasDegraded"]
+        equal: [namespace]
+
+    # Both receivers read their endpoint from a file rather than carrying it inline. A
+    # PagerDuty or Opsgenie webhook URL has the routing key embedded in the path, so the
+    # URL *is* the credential, and this file is a ConfigMap: readable by anything with get
+    # on ConfigMaps in this namespace, and committed to git. `url_file` is Alertmanager's
+    # supported way out of that, and it keeps one config file across environments instead
+    # of a prod copy that drifts, which is the argument k8s/observability-prod already
+    # makes about prometheus.yml. Alertmanager cannot expand environment variables in its
+    # config the way Prometheus expands external labels, so a mounted file is the
+    # mechanism available here.
+    #
+    # What an operator replaces, and where. Nothing in this file:
+    #   dev   the Secret `alertmanager-webhooks` below, which holds unroutable
+    #         .invalid placeholders so the stack runs locally without a real pager
+    #   prod  k8s/observability-prod patches the volume to `alertmanager-webhooks-prod`,
+    #         a Secret this repo never contains. Populate it from AWS Secrets Manager
+    #         with External Secrets, or by hand:
+    #           kubectl -n monitoring create secret generic alertmanager-webhooks-prod \
+    #             --from-literal=pager-url=https://events.pagerduty.com/... \
+    #             --from-literal=tickets-url=https://...
+    #
+    # Alertmanager reads these files when it sends, not at startup, so a missing or
+    # misspelled key fails at notification time. Send a test alert after populating the
+    # Secret rather than trusting a green pod.
+    receivers:
+      - name: pager
+        webhook_configs:
+          - url_file: /etc/alertmanager-webhooks/pager-url
+            send_resolved: true
+      - name: tickets
+        webhook_configs:
+          - url_file: /etc/alertmanager-webhooks/tickets-url
+            send_resolved: true
+---
+# The dev-only placeholder. Both values are `.invalid`, a TLD reserved by RFC 2606 that
+# can never resolve, so a local stack delivers nowhere instead of paging a stranger.
+#
+# This is committed deliberately and it is safe to commit because it holds no credential.
+# Do not turn it into the prod Secret by editing the values here. A real webhook URL in
+# this file is a real routing key in git history, and rotating it means rotating the
+# integration. The prod overlay points the mount at a different Secret name for exactly
+# that reason.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: alertmanager-webhooks
+  namespace: monitoring
+type: Opaque
+stringData:
+  pager-url: http://pager.example.invalid/hook
+  tickets-url: http://tickets.example.invalid/hook
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: alertmanager
+  namespace: monitoring
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: alertmanager
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: alertmanager
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        fsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: alertmanager
+          image: prom/alertmanager@sha256:d5155cfac40a6d9250ffc97c19db2c5e190c7bc57c6b67125c94903358f8c7d8 # v0.28.0
+          args:
+            - --config.file=/etc/alertmanager/alertmanager.yml
+            - --storage.path=/alertmanager
+          ports:
+            - name: http
+              containerPort: 9093
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 25m
+              memory: 32Mi
+            limits:
+              memory: 64Mi
+          readinessProbe:
+            httpGet: { path: /-/ready, port: http }
+            periodSeconds: 5
+          volumeMounts:
+            - { name: config, mountPath: /etc/alertmanager }
+            - { name: data, mountPath: /alertmanager }
+            # A sibling of /etc/alertmanager, not a subdirectory of it. Nesting one
+            # mount inside another works but depends on the kubelet's mount ordering,
+            # and there is nothing to gain by relying on that here.
+            - { name: webhooks, mountPath: /etc/alertmanager-webhooks, readOnly: true }
+      volumes:
+        - name: config
+          configMap: { name: alertmanager-config }
+        - name: data
+          emptyDir: {}
+        # Not `optional: true`. A missing Secret should hold the pod in
+        # ContainerCreating, which is loud and visible on the deploy, rather than let
+        # Alertmanager come up healthy and discover it has nowhere to send at 3am. The
+        # prod overlay swaps this name for a Secret that is not in this repo.
+        - name: webhooks
+          secret:
+            secretName: alertmanager-webhooks
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: alertmanager
+  namespace: monitoring
+spec:
+  selector:
+    app.kubernetes.io/name: alertmanager
+  ports:
+    - name: http
+      port: 9093
+      targetPort: http

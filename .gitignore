@@ -1,6 +1,10 @@
+# Interview prep: never part of the submission
+question/
+answers/
+progress-partners-assessment.zip
+
 # Terraform
 .terraform/
-.terraform.lock.hcl
 *.tfstate
 *.tfstate.*
 *.tfplan
@@ -12,9 +16,14 @@ override.tf.json
 .terraformrc
 terraform.rc
 
-# Never commit variable files — they carry account IDs, CIDRs, secrets
+# Provider lock files ARE committed on purpose, because pinned provider hashes are a
+# supply-chain control, not build noise. Do not add .terraform.lock.hcl here.
+
+# Variable files carry account IDs and CIDRs; the checked-in *.auto.tfvars for
+# the local emulator are safe and explicitly allowed below.
 *.tfvars
 *.tfvars.json
+!local.auto.tfvars
 !example.tfvars
 
 # Credentials / local env
@@ -25,6 +34,13 @@ terraform.rc
 *.pem
 *.key
 
+# Build output
+app/bin/
+app/app
+
 # OS cruft
 .DS_Store
 Thumbs.db
+
+# Local kubeconfig and scratch state from the Makefile
+.local/

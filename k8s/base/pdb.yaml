@@ -1,0 +1,18 @@
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: checkout-api
+spec:
+  # Voluntary disruptions (node drains, cluster upgrades, Karpenter consolidation) may
+  # never take out more than a quarter of the fleet at once. Without this, a node drain
+  # during a cluster upgrade can evict every replica at once, and the upgrade looks
+  # successful while the service is down.
+  #
+  # A percentage rather than `minAvailable: 2`, which was the original and was wrong at
+  # the top of the HPA range: at 20 replicas, `minAvailable: 2` permits 18 simultaneous
+  # evictions and the budget is still technically satisfied. A budget that only binds at
+  # minimum scale protects the service exactly when it is under least load.
+  maxUnavailable: 25%
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: checkout-api

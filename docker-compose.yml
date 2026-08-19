@@ -1,0 +1,41 @@
+# Local AWS emulator.
+#
+# Floci (MIT, https://floci.io) serves the AWS APIs on :4566 and backs `aws_eks_cluster`
+# with a real k3s container, so the cluster this repository provisions is a genuine
+# Kubernetes control plane, not a stubbed API response.
+#
+# Why an emulator at all: see the README. Short version: a take-home should not require
+# a reviewer to have an AWS account, and it should not put a spend on anyone's card.
+
+# Pinned by digest, like every other image in this repository. `:latest` on the one
+# component the whole reproduction claim rests on would mean "reproducible against
+# whatever floci published this morning", and the README's central argument is that a
+# reviewer can re-run these results, not merely a similar set of them.
+#
+# The two things this container gets that nothing else here does (the Docker socket, and
+# root) are worth stating rather than burying. It needs the socket because
+# `aws_eks_cluster` starts a real k3s container and ECR starts a registry. A container
+# with the host socket is effectively host root, so this belongs on a development machine
+# and nowhere near a shared runner. That is a property of local AWS emulators generally,
+# not of floci specifically.
+
+services:
+  floci:
+    image: floci/floci@sha256:eab36252ea43a4a73928423f0372219052c5c6f87207f6c4754db14b91d6ed30
+    container_name: pp-floci
+    ports:
+      # Override when 4566 is already taken:  FLOCI_HOST_PORT=4577 docker compose up -d
+      - "${FLOCI_HOST_PORT:-4566}:4566"
+    environment:
+      # In-memory: a restart is a clean slate, which is what you want between runs of an
+      # assessment. Switch to `persistent` to survive restarts.
+      FLOCI_STORAGE_MODE: memory
+    volumes:
+      # Needed for the services that start real containers: EKS (k3s), Lambda, ECR.
+      - /var/run/docker.sock:/var/run/docker.sock
+    user: root
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:4566/_localstack/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 12

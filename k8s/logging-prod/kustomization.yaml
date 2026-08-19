@@ -1,0 +1,79 @@
+# Everything prod changes about log shipping: where records go, that the hop is
+# encrypted, and that no credential ships in the manifest.
+#
+# Sibling directory rather than k8s/logging/overlays/prod, for the same reason as
+# observability-prod: kustomize refuses a base that contains its own overlay.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - ../logging
+
+# A strategic-merge patch, not JSON-patch `op` entries. Kustomize merges container env by
+# the `name` key, so each variable below is matched by name. The first draft of this file
+# addressed them by list index (`/env/4/value`), which means inserting one variable in the
+# base silently retargets every patch after it. The failure mode there is a production
+# DaemonSet shipping to the wrong endpoint with the emulator's credentials still attached,
+# and nothing renders red. Names cannot drift like that.
+patches:
+  # IRSA. The annotation is what replaces the deleted static keys below: the IRSA
+  # mutating webhook built into EKS sees it, injects a web-identity token, and the SDK
+  # in the cloudwatch_logs plugin assumes the role. The role itself is created in
+  # terraform/modules/cluster/irsa.tf and scoped to this one service account and this
+  # environment's log group. The account id is the one deploy-time value this repository
+  # cannot know, so the ARN below stays a placeholder and is substituted at apply time.
+  # `make deploy-logging-prod` reads `terraform -chdir=terraform/envs/prod output -raw
+  # fluent_bit_role_arn`, rewrites this string in the rendered output, and pipes it to
+  # kubectl. Editing a real account id into this file is the thing that target avoids.
+  - target:
+      kind: ServiceAccount
+      name: fluent-bit
+    patch: |
+      apiVersion: v1
+      kind: ServiceAccount
+      metadata:
+        name: fluent-bit
+        namespace: logging
+        annotations:
+          eks.amazonaws.com/role-arn: arn:aws:iam::<ACCOUNT_ID>:role/pp-prod-fluent-bit
+  - target:
+      kind: DaemonSet
+      name: fluent-bit
+    patch: |
+      apiVersion: apps/v1
+      kind: DaemonSet
+      metadata:
+        name: fluent-bit
+        namespace: logging
+      spec:
+        template:
+          spec:
+            containers:
+              - name: fluent-bit
+                env:
+                  - name: ENVIRONMENT
+                    value: prod
+                  - name: CLUSTER
+                    value: pp-prod
+                  # The real CloudWatch Logs endpoint, over TLS. Stated rather than
+                  # removed: fluent-bit.conf interpolates these unconditionally, and an
+                  # undefined variable renders an empty directive rather than falling
+                  # back to an SDK default. The region a service ships its logs to
+                  # belongs in the manifest anyway.
+                  - name: AWS_LOGS_HOST
+                    value: logs.eu-west-1.amazonaws.com
+                  - name: AWS_LOGS_PORT
+                    value: "443"
+                  - name: AWS_LOGS_TLS
+                    value: "on"
+                  # Switch the local stdout echo off with a tag no input ever produces.
+                  # Logs go to CloudWatch and nowhere else in production.
+                  - name: LOCAL_ECHO_MATCH
+                    value: local-echo-disabled
+                  # The emulator's placeholder credentials are deleted outright. On EKS
+                  # these come from Pod Identity, and a static key in a manifest is the
+                  # thing that must not survive into production.
+                  - name: AWS_ACCESS_KEY_ID
+                    $patch: delete
+                  - name: AWS_SECRET_ACCESS_KEY
+                    $patch: delete

@@ -1,0 +1,28 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: checkout-api
+  # ADR-0004 layer 4 specifies EKS Pod Identity so a workload gets its own IAM role
+  # rather than inheriting the node's. That association is NOT provisioned in this
+  # repository's Terraform. The sample app makes no AWS calls, so there is no role to
+  # attach and building one would have been scaffolding with nothing behind it.
+  #
+  # Stated plainly because the distinction matters: with only the node role in place, any
+  # pod on the node can reach everything the node can (here: ECR pull, SSM, the CNI). The
+  # Terraform change is `aws_eks_pod_identity_association` plus a per-service role. See
+  # the known weaknesses in README.md.
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: checkout-api
+  labels:
+    app.kubernetes.io/name: checkout-api
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: checkout-api
+  ports:
+    - name: http
+      port: 80
+      targetPort: http

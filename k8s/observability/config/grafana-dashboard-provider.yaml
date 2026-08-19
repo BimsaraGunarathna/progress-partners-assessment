@@ -1,0 +1,17 @@
+# Dashboard provider. It points Grafana at a directory that is a mounted ConfigMap, so
+# the dashboards are files in git rather than rows in a database nobody backs up.
+apiVersion: 1
+
+providers:
+  - name: checked-in
+    type: file
+    # Editable dashboards drift: someone saves a change in the UI, the file in git no
+    # longer matches what is running, and the next deploy silently reverts their work.
+    # Read-only makes the file the only way to change a panel.
+    allowUiUpdates: false
+    disableDeletion: true
+    options:
+      path: /var/lib/grafana/dashboards
+      # Without this every dashboard lands in the General folder, which does not scale
+      # past the first team that adds one.
+      foldersFromFilesStructure: false

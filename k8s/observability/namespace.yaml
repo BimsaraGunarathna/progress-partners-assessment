@@ -1,0 +1,161 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: monitoring
+  labels:
+    kubernetes.io/metadata.name: monitoring
+    # The same Pod Security Standard the application namespace enforces. Applying the
+    # platform's rules to the platform's own components is the point: a monitoring tier
+    # running unconstrained next to a `restricted` application namespace inverts the
+    # threat model, because Prometheus holds cluster-wide read on pods, nodes and
+    # endpoints and is reachable from everywhere that scrapes it.
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted
+---
+# Default-deny for the monitoring namespace, matching the application namespace.
+#
+# Without this, monitoring is a hole in an otherwise default-deny cluster: any pod
+# anywhere can reach Prometheus's API and read every metric the cluster produces, which
+# is a useful reconnaissance surface (service names, versions, request volumes, error
+# rates) and, with the lifecycle endpoint enabled, a control surface too.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+  namespace: monitoring
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: prometheus
+  namespace: monitoring
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: prometheus
+  policyTypes: [Ingress, Egress]
+  ingress:
+    # Only from within monitoring. Reaching the Prometheus UI from a laptop is a
+    # `kubectl port-forward`, which goes through the API server and is authenticated and
+    # audited, rather than an ingress that is open to whoever finds the hostname.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+      ports:
+        - { protocol: TCP, port: 9090 }
+  egress:
+    # Scraping: Prometheus must reach application pods on their metrics port.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: checkout
+      ports:
+        - { protocol: TCP, port: 8080 }
+    # Alertmanager.
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: alertmanager
+      ports:
+        - { protocol: TCP, port: 9093 }
+    # The Kubernetes API, for pod service discovery. Without this egress rule the
+    # scrape config finds nothing and every alert in the file goes quiet, which is
+    # precisely the silent failure NoScrapeTargets exists to catch.
+    #
+    # 10250 is the kubelet, for the node and cAdvisor jobs. It is deliberately in the
+    # same rule: discovering nodes without being able to scrape them produces targets
+    # that are permanently down, which reads as a broken cluster rather than a missing
+    # firewall rule.
+    - ports:
+        - { protocol: TCP, port: 443 }
+        - { protocol: TCP, port: 6443 }
+        - { protocol: TCP, port: 10250 }
+    # DNS.
+    - to:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: grafana
+  namespace: monitoring
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: grafana
+  policyTypes: [Ingress, Egress]
+  ingress:
+    # Same reasoning as Prometheus: no ingress object, so a browser gets here through
+    # `kubectl port-forward`, which is authenticated and audited. Grafana with anonymous
+    # viewer access reachable from an open hostname is a read of every metric in the
+    # cluster, which is the reconnaissance surface the default-deny policy exists to close.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+      ports:
+        - { protocol: TCP, port: 3000 }
+  egress:
+    # The datasource, and the only thing Grafana needs to reach. Panel queries are
+    # proxied server-side, so this one rule is what makes every graph on the dashboard
+    # work. Note what is absent: no 443 to the internet, which is why the analytics and
+    # update checks are disabled in the Deployment rather than left to fail.
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus
+      ports:
+        - { protocol: TCP, port: 9090 }
+    # DNS, to resolve the Prometheus Service name the datasource uses.
+    - to:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: alertmanager
+  namespace: monitoring
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: alertmanager
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus
+      ports:
+        - { protocol: TCP, port: 9093 }
+  egress:
+    # Outbound to the pager webhook. In production this is PagerDuty over the internet,
+    # so this rule is the one that has to stay open when everything else is locked down.
+    # An alerting system that cannot egress is an alerting system that does not alert.
+    - ports:
+        - { protocol: TCP, port: 443 }
+    - to:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }

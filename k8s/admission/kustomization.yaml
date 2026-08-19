@@ -1,0 +1,29 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# The policy only. The Kyverno controller itself is not vendored here, and that is a
+# deliberate split rather than an omission:
+#
+#   - upstream's install.yaml is 5.7MB and 89,000 lines, almost all of it CRD schema.
+#     Committing it makes every future bump an unreviewable diff, and a manifest nobody
+#     reads is a manifest nobody can spot a change in.
+#   - a CustomResource cannot be applied in the same `kubectl apply` as the CRD that
+#     defines it, because the API server has no such kind until the CRD is established.
+#     Controller and policy are two steps whatever the layout, so they are two files.
+#
+# `make admission` installs the controller pinned to a release version and then applies
+# this directory once the webhook is answering. The version lives in one place, the
+# Makefile, so it cannot drift between here and there.
+#
+# Two things this needs on a real cluster that it does not need locally:
+#
+#   ECR read access. Kyverno fetches the signature from the registry, so the admission
+#   controller's ServiceAccount needs an IRSA role with ecr:GetAuthorizationToken and
+#   ecr:BatchGetImage on pp/checkout-api. Without it verification cannot complete, the
+#   policy fails closed, and no checkout pod starts. This is the one prerequisite that
+#   turns into an outage if it is missed.
+#
+#   Egress to rekor.sigstore.dev and fulcio.sigstore.dev. Both are public internet, which
+#   for a private cluster means through the NAT gateway.
+resources:
+  - verify-images.yaml

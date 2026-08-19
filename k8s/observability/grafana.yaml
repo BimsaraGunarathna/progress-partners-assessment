@@ -1,0 +1,137 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: grafana
+  namespace: monitoring
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: grafana
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: grafana
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        # 472 is the grafana user baked into the image, not 65534 like the two Prometheus
+        # components. The data directory is created with that ownership, so running as
+        # nobody makes Grafana fail to open its sqlite database and crash-loop with a
+        # permission error that reads like a corrupt volume.
+        runAsUser: 472
+        fsGroup: 472
+        # Required to be admitted at all: monitoring enforces the `restricted` Pod
+        # Security Standard, the same one the application namespace does.
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: grafana
+          image: grafana/grafana@sha256:6ac590e7cabc2fbe8d7b8fc1ce9c9f0582177b334e0df9c927ebd9670469440f # 12.1.0
+          env:
+            # Anonymous read-only access, so a reviewer can open a dashboard without a
+            # login and cannot change one. Acceptable here because the NetworkPolicy
+            # below only admits traffic from inside the monitoring namespace, so reaching
+            # this at all means a `kubectl port-forward` through the authenticated and
+            # audited API server. On a real cluster this is SSO behind an ingress, and
+            # anonymous access is off.
+            - name: GF_AUTH_ANONYMOUS_ENABLED
+              value: "true"
+            - name: GF_AUTH_ANONYMOUS_ORG_ROLE
+              value: Viewer
+            - name: GF_USERS_ALLOW_SIGN_UP
+              value: "false"
+            # The admin login still exists, because the provisioning and datasource-health
+            # APIs used to verify this deployment need an authenticated admin. A literal
+            # password in a manifest is exactly the anti-pattern the Alertmanager pager
+            # key avoids: in production this is a Secret sourced from AWS Secrets Manager
+            # and referenced with valueFrom.secretKeyRef, never a value here.
+            - name: GF_SECURITY_ADMIN_USER
+              value: admin
+            - name: GF_SECURITY_ADMIN_PASSWORD
+              value: admin
+            # Grafana's default log mode is `console file`, and the file half wants
+            # /var/log/grafana on a read-only root filesystem. Console only is both the
+            # fix and the correct choice for a container, since the log agent in
+            # k8s/logging tails stdout and nothing tails a file inside a dead pod.
+            - name: GF_LOG_MODE
+              value: console
+            # Everything below phones grafana.com, and egress is default-deny, so none of
+            # it can succeed. Left on, the first minute after every rollout fills with
+            # `connection refused` at level=error, which is how a log stops being read.
+            # The last one is the least obvious: Grafana 12 ships four bundled apps it
+            # tries to fetch at startup (Loki explore, Pyroscope, traces, metrics
+            # drilldown), and none of them are used here. Together these take the startup
+            # error count from ten lines to three. One grafana.com fetch is left, the
+            # dynamic Angular pattern list, which has no setting that stops it in 12.1.
+            # It is harmless and it is noted rather than hidden.
+            - name: GF_ANALYTICS_REPORTING_ENABLED
+              value: "false"
+            - name: GF_ANALYTICS_CHECK_FOR_UPDATES
+              value: "false"
+            - name: GF_PLUGINS_PUBLIC_KEY_RETRIEVAL_DISABLED
+              value: "true"
+            - name: GF_PLUGINS_PREINSTALL_DISABLED
+              value: "true"
+          ports:
+            - name: http
+              containerPort: 3000
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              # Grafana is a Go process with a browser-facing query proxy, so its ceiling
+              # is set by concurrent panel renders rather than by anything it stores.
+              memory: 256Mi
+          readinessProbe:
+            # /api/health is unauthenticated and reports database status, unlike / which
+            # returns 200 while the sqlite file is still being migrated.
+            httpGet: { path: /api/health, port: http }
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /api/health, port: http }
+            periodSeconds: 15
+            # Provisioning and the first database migration run before the server listens.
+            # Without this the liveness probe kills the pod mid-migration on a slow node
+            # and it never starts.
+            initialDelaySeconds: 20
+          volumeMounts:
+            - { name: data, mountPath: /var/lib/grafana }
+            # Nested inside the data mount on purpose: the provider config points at this
+            # path, and the kubelet mounts by ascending path length so the ConfigMap lands
+            # on top of the emptyDir rather than being hidden by it.
+            - { name: dashboards, mountPath: /var/lib/grafana/dashboards, readOnly: true }
+            - { name: provisioning-datasources, mountPath: /etc/grafana/provisioning/datasources, readOnly: true }
+            - { name: provisioning-dashboards, mountPath: /etc/grafana/provisioning/dashboards, readOnly: true }
+      volumes:
+        - name: data
+          # Same trade as Prometheus's TSDB. Grafana's sqlite database holds users,
+          # preferences and UI-created dashboards, and everything this deployment cares
+          # about is provisioned from files instead, so losing it costs nothing. A real
+          # deployment uses a PVC, or Postgres once there is more than one replica.
+          emptyDir: {}
+        - name: dashboards
+          configMap: { name: grafana-dashboards }
+        - name: provisioning-datasources
+          configMap: { name: grafana-provisioning-datasources }
+        - name: provisioning-dashboards
+          configMap: { name: grafana-provisioning-dashboards }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: grafana
+  namespace: monitoring
+spec:
+  selector:
+    app.kubernetes.io/name: grafana
+  ports:
+    - name: http
+      port: 3000
+      targetPort: http

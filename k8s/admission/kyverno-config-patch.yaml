@@ -1,0 +1,24 @@
+# Restricts Kyverno's generated admission webhooks to the `checkout` namespace.
+#
+# Not part of kustomization.yaml, and not a resource: this is a merge patch against the
+# `kyverno` ConfigMap that upstream's install.yaml creates. Applying it as a resource would
+# replace that ConfigMap and take `resourceFilters` with it, which is the list that keeps
+# Kyverno from intercepting its own pods and kube-system. `make admission` applies it with
+# `kubectl patch --patch-file`, so only this one key changes.
+#
+# Why this rather than the policy's own webhookConfiguration.matchConditions: that field
+# silently disables image verification on Kyverno 1.18.2. See the long comment in
+# verify-images.yaml.
+#
+# What it buys: verify-images.yaml sets failurePolicy Fail, so pods are rejected while the
+# webhook is unreachable. Stock, the webhook covers every namespace except kube-system and
+# kyverno, so a Kyverno outage stops Prometheus and Fluent Bit from scheduling as well as
+# checkout. With this selector the fail-closed blast radius is the one namespace whose
+# images the policy protects.
+#
+# The selector is an allowlist rather than a NotIn list on purpose. A namespace added next
+# year is outside it by default, so the failure mode of forgetting to update this is a
+# namespace that is not protected, not a namespace that cannot start pods.
+data:
+  webhooks: |
+    {"namespaceSelector":{"matchExpressions":[{"key":"kubernetes.io/metadata.name","operator":"In","values":["checkout"]}]}}

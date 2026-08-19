@@ -1,0 +1,79 @@
+# Everything prod changes about the monitoring stack: three environment variables and
+# where Alertmanager reads its webhook URLs from.
+#
+# The alternative was a second copy of config/prometheus.yml with `cluster: pp-prod` in
+# it, which is how monitoring configs drift. The copy that is not exercised locally is
+# the one that goes stale, and it goes stale silently because nothing renders it.
+#
+# A sibling directory rather than k8s/observability/overlays/prod: kustomize refuses a
+# base that contains its own overlay ("cycle detected"), and moving the base down into
+# k8s/observability/base would rename the path referenced by the Makefile, both
+# workflows, and the evidence.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - ../observability
+
+patches:
+  - target:
+      kind: Deployment
+      name: prometheus
+    patch: |
+      - op: replace
+        path: /spec/template/spec/containers/0/env/0/value
+        value: pp-prod
+      - op: replace
+        path: /spec/template/spec/containers/0/env/1/value
+        value: prod
+  # The third. Anonymous viewer access is a local convenience, and a dashboard that
+  # serves every metric in the cluster to whoever reaches port 3000 is not something to
+  # leave on by default in prod. Off here, so enabling it is a deliberate edit rather
+  # than an inherited default nobody re-read. The admin password is still a literal in
+  # the base, and in prod it becomes a secretKeyRef, which is a change to the Deployment
+  # rather than a patch and is why it is not done here.
+  - target:
+      kind: Deployment
+      name: grafana
+    patch: |
+      - op: replace
+        path: /spec/template/spec/containers/0/env/0/value
+        value: "false"
+  # Alertmanager's receivers read their endpoint from a mounted file, so prod changes the
+  # Secret behind the mount and not a line of alertmanager.yml. The base mounts
+  # `alertmanager-webhooks`, which holds unroutable .invalid placeholders so a local stack
+  # runs without a pager. This points prod at `alertmanager-webhooks-prod`, which is not
+  # in this repository and never should be: the PagerDuty webhook URL contains the routing
+  # key, so committing it commits a credential. Create it from AWS Secrets Manager with
+  # External Secrets, with keys `pager-url` and `tickets-url`.
+  #
+  # A strategic merge rather than a JSON patch, because it matches the volume by name.
+  # `/spec/template/spec/volumes/2/...` would silently repoint the wrong volume the day
+  # someone reorders the list.
+  - target:
+      kind: Deployment
+      name: alertmanager
+    patch: |
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: alertmanager
+      spec:
+        template:
+          spec:
+            volumes:
+              - name: webhooks
+                secret:
+                  secretName: alertmanager-webhooks-prod
+  # And drop the dev placeholder, so prod does not carry a Secret full of dead URLs that
+  # nothing mounts. Leaving it is harmless until someone finds it and edits in the real
+  # value, which is the mistake this whole arrangement exists to prevent.
+  - target:
+      kind: Secret
+      name: alertmanager-webhooks
+    patch: |
+      $patch: delete
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: alertmanager-webhooks

@@ -1,0 +1,18 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# No `namespace:` transformer here, unlike k8s/observability. This kustomization creates
+# the namespace it deploys into, and the transformer would rewrite the Namespace object
+# itself. The manifest names `logging` explicitly instead.
+
+resources:
+  - fluent-bit.yaml
+
+# Same rationale as the Prometheus config: a real file on disk, so `fluent-bit -D` and a
+# human reviewer see the same bytes that run, and the generated name carries a content
+# hash. Editing the config rolls the DaemonSet rather than leaving pods on a stale one.
+configMapGenerator:
+  - name: fluent-bit-config
+    namespace: logging
+    files:
+      - fluent-bit.conf=config/fluent-bit.conf
