@@ -1,0 +1,24 @@
+# Datasource provisioning, so the Prometheus connection is part of the manifest rather
+# than something a human clicks into existence. A datasource added through the UI lives
+# in Grafana's sqlite database, which here is an emptyDir, so it disappears with the pod
+# and the dashboards that reference it break with an unhelpful "datasource not found".
+apiVersion: 1
+
+datasources:
+  - name: Prometheus
+    type: prometheus
+    # Pinned uid, and the dashboard JSON hardcodes the same string. Grafana generates a
+    # random uid when one is not supplied, so an unpinned datasource plus a checked-in
+    # dashboard means the panels reference a uid that no longer exists after a redeploy.
+    uid: prometheus
+    access: proxy
+    # The in-cluster Service. `proxy` access means the browser talks to Grafana and
+    # Grafana talks to Prometheus, which is what keeps Prometheus reachable only from
+    # inside the monitoring namespace (see the NetworkPolicy in namespace.yaml).
+    url: http://prometheus.monitoring.svc.cluster.local:9090
+    isDefault: true
+    jsonData:
+      # Matches global.scrape_interval in config/prometheus.yml. Getting this wrong makes
+      # Grafana pick step values finer than the data, which draws gaps in a healthy graph.
+      timeInterval: 15s
+      httpMethod: POST

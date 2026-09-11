@@ -23,14 +23,17 @@ lifecycle rule expiring old state versions at 90 days.
 ```
 $ terraform apply
 
-Apply complete! Resources: 53 added, 0 changed, 0 destroyed.
+Apply complete! Resources: 50 added, 0 changed, 0 destroyed.
 
 Outputs:
-cluster_endpoint   = "https://localhost:6500"
-cluster_name       = "pp-dev"
-ecr_repository_url = "000000000000.dkr.ecr.eu-west-1.localhost:5100/pp/checkout-api"
-nat_gateway_count  = 1
+cluster_endpoint = "https://localhost:6503"
+cluster_name     = "pp-dev"
+nat_gateway_count = 1
 ```
+
+No `ecr_repository_url` output any more: the registry moved to `terraform/bootstrap`
+when it became shared account-level infrastructure rather than a per-environment
+resource, and this transcript was re-taken after that move.
 
 Resource inventory from `terraform state list`:
 
@@ -53,8 +56,13 @@ plan-validated:
 | Environment | Result | AZs | NAT gateways | Nodes |
 |---|---|---|---|---|
 | dev | **applied**, then re-planned | 2 | 1 | SPOT `t4g.medium` |
-| staging | plan: 52 to add | 2 | 1 | SPOT `t4g.large` |
-| prod | plan: **64 to add** | 3 | **3** | ON_DEMAND `m7g.large`/`xlarge` |
+| staging | plan: 55 to add | 2 | 1 | SPOT `t4g.large` |
+| prod | plan: **67 to add** | 3 | **3** | ON_DEMAND `m7g.large`/`xlarge` |
+
+Staging and prod carry three resources dev does not: the IAM OIDC provider and the
+Fluent Bit shipping role with its policy (`terraform/modules/cluster/irsa.tf`). Dev
+cannot, because the emulator provisions a cluster with an empty identity block, so
+there is no issuer to register.
 
 These counts were re-taken after the changes below, because they moved and a stale number
 is the easiest kind of false claim to leave in a document. Each environment then dropped
@@ -186,12 +194,18 @@ run against a genuine control plane.
 ## Where the emulator diverges from AWS: an honest note
 
 A second `terraform plan` against an already-applied dev is **not** clean. It reports
-1 to add, 4 to change, 1 to destroy:
+1 to add, 14 to change, 1 to destroy:
 
 - **Tags are not returned** by the emulator's `Describe*` responses for IAM roles, the EKS
   cluster and the flow log, so Terraform sees them as missing and plans to re-add them.
 - **`aws_flow_log.iam_role_arn` is not returned**, which Terraform reads as the attribute
   having been removed, and that forces replacement.
+- **VPC endpoint policies are not persisted**, so every endpoint shows its policy as a
+  pending addition on each plan.
+- **`enabled_cluster_log_types` and `encryption_config` are dropped** from the cluster's
+  describe response, and the update operations that would reconcile them
+  (`AssociateEncryptionConfig`, and likewise `ModifyVpcEndpoint`, `ReplaceRoute`,
+  `UpdateAlias`) are unimplemented, so these diffs can be neither avoided nor applied.
 
 Both are gaps in the emulator's response fidelity, not defects in the configuration: these
 attributes round-trip correctly on real AWS. I am recording it because a reviewer running

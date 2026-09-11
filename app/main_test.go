@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestRootReturnsServiceIdentity(t *testing.T) {
@@ -62,13 +63,62 @@ func TestReadinessFailsOnceDraining(t *testing.T) {
 }
 
 func TestCheckoutFailsWhenAskedTo(t *testing.T) {
-	srv := newServer(config{})
+	srv := newServer(config{chaosHooks: true})
 
 	rec := httptest.NewRecorder()
 	srv.handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/checkout?fail=true", nil))
 
 	if rec.Code != http.StatusInternalServerError {
 		t.Errorf("status = %d, want 500", rec.Code)
+	}
+}
+
+// The fault injection hooks ship in the production image, so an unauthenticated caller
+// could turn any pod into a 500 generator. Off by default is the whole point.
+func TestChaosHooksAreInertByDefault(t *testing.T) {
+	srv := newServer(config{})
+
+	rec := httptest.NewRecorder()
+	srv.handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/checkout?fail=true", nil))
+	if rec.Code != http.StatusOK {
+		t.Errorf("fail=true without CHAOS_HOOKS = %d, want 200", rec.Code)
+	}
+
+	start := time.Now()
+	rec = httptest.NewRecorder()
+	srv.handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/checkout?delay=800", nil))
+	if elapsed := time.Since(start); elapsed > 300*time.Millisecond {
+		t.Errorf("delay=800 without CHAOS_HOOKS slept %v, want no sleep", elapsed)
+	}
+}
+
+func TestChaosHooksDelayAppliesWhenEnabled(t *testing.T) {
+	srv := newServer(config{chaosHooks: true})
+
+	start := time.Now()
+	rec := httptest.NewRecorder()
+	srv.handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/checkout?delay=120", nil))
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	if elapsed := time.Since(start); elapsed < 120*time.Millisecond {
+		t.Errorf("delay=120 slept %v, want at least 120ms", elapsed)
+	}
+}
+
+func TestChaosHooksFlagParsing(t *testing.T) {
+	for _, on := range []string{"on", "true", "1", "ON"} {
+		t.Setenv("CHAOS_HOOKS", on)
+		if !envFlag("CHAOS_HOOKS") {
+			t.Errorf("envFlag(%q) = false, want true", on)
+		}
+	}
+	for _, off := range []string{"", "off", "false", "0", "maybe"} {
+		t.Setenv("CHAOS_HOOKS", off)
+		if envFlag("CHAOS_HOOKS") {
+			t.Errorf("envFlag(%q) = true, want false", off)
+		}
 	}
 }
 

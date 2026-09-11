@@ -101,6 +101,9 @@ jobs:
           # which is visible in the PR comment rather than silent.
           TF_VAR_deploy_role_arn: ${{ secrets[format('AWS_DEPLOY_ROLE_ARN_{0}', matrix.environment)] }}
         run: |
+          # pipefail, because the default shell is bash -e without it: a failed plan
+          # exits 0 through tee and the job goes green with no plan to review.
+          set -o pipefail
           terraform init -input=false
           terraform plan -input=false -no-color -out=tfplan | tee plan.txt
           echo "summary=$(grep -E '^Plan:|^No changes' plan.txt | tail -1)" >> "$GITHUB_OUTPUT"
@@ -213,6 +216,9 @@ jobs:
           # plan file, and apply-prod applies that file without re-planning.
           TF_VAR_deploy_role_arn: ${{ secrets.AWS_DEPLOY_ROLE_ARN_PROD }}
         run: |
+          # Same pipefail as the PR plan job: without it a failed prod plan is masked
+          # by tee, and the approval gate below would attach to a plan that never ran.
+          set -o pipefail
           terraform init -input=false
           terraform plan -input=false -no-color -out=tfplan | tee "$GITHUB_STEP_SUMMARY"
 

@@ -1,0 +1,166 @@
+# Admission-time signature verification for the checkout API image.
+#
+# cd.yml signs every image with keyless cosign and runs `cosign verify` before each
+# deploy. That is a gate in the pipeline, not a property of the cluster. Anyone holding
+# kubectl and permission to write to the `checkout` namespace can set any image they like
+# on the Deployment, and the pipeline's signature check never runs. This policy moves the
+# same check to the API server, where it applies to every Pod regardless of who created it
+# or how.
+#
+# Why Kyverno rather than sigstore's own policy-controller. Both verify keyless cosign
+# signatures and both would work here. The deciding difference is the unit of scope:
+#
+#   Kyverno            scopes per image glob inside a rule. This policy can require a
+#                      signature on the ECR repository and say nothing at all about any
+#                      other image running in the same namespace.
+#   policy-controller  opts in a whole namespace with a label, and every image in that
+#                      namespace then needs a matching ClusterImagePolicy. The `checkout`
+#                      namespace also runs curlimages/curl for the smoke test in cd.yml,
+#                      plus whatever a future sidecar adds, so it would need a second
+#                      policy per third-party image and any image nobody wrote a policy
+#                      for is denied.
+#
+# Narrow scope is the whole point of adding this, so Kyverno wins. Only the admission
+# controller is required for image verification: the background, cleanup and reports
+# controllers in upstream's install.yaml can be scaled to zero, which is what `make
+# admission` does.
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: verify-checkout-api-signature
+  annotations:
+    policies.kyverno.io/title: Verify checkout-api cosign signature
+    policies.kyverno.io/category: Supply chain
+    policies.kyverno.io/severity: high
+    policies.kyverno.io/subject: Pod
+    policies.kyverno.io/description: >-
+      Requires every checkout-api image to carry a keyless cosign signature produced by
+      the CD workflow in this repository, verified against the Sigstore transparency log
+      at admission time.
+spec:
+  # Verification only happens on admission. Background scanning would re-verify running
+  # pods on a timer, which means a registry outage turns into a stream of policy report
+  # failures about pods that were already admitted and are already serving traffic.
+  background: false
+  admission: true
+
+  # Fail closed. If the Kyverno webhook is unreachable, the API server rejects the pod
+  # rather than admitting it unverified, because "the verifier was down" is exactly the
+  # condition an attacker would arrange.
+  #
+  # The cost is real and worth stating: with the webhook down, no new checkout pod can
+  # start, so a node replacement cannot recover on its own. Two consequences follow. The
+  # webhook is scoped to one namespace rather than the cluster (see below), and before this
+  # goes to prod the admission controller needs more than the single replica upstream's
+  # install.yaml ships, with a PodDisruptionBudget. That is not done here and it is the
+  # gap to close first.
+  failurePolicy: Fail
+  # Verification fetches the signature from the registry and a log entry from Rekor, so
+  # the default 10s is tight for a cold cache. 30 is the maximum the API server allows.
+  webhookTimeoutSeconds: 30
+
+  # There is deliberately no `webhookConfiguration.matchConditions` here, and the reason
+  # is worth writing down because it is the opposite of what it looks like.
+  #
+  # The `match` stanza below decides which requests this *policy* acts on. It does not
+  # decide which requests reach the webhook: Kyverno generates one shared
+  # MutatingWebhookConfiguration whose namespaceSelector excludes only kube-system and
+  # kyverno, so on a stock install every Pod, Deployment, DaemonSet, Job and CronJob in
+  # every other namespace is routed through Kyverno, and `failurePolicy: Fail` above then
+  # means a Kyverno outage blocks pod creation in monitoring and logging as well.
+  #
+  # The obvious fix is a CEL matchCondition of `request.namespace == 'checkout'`, which
+  # the API server evaluates before it calls the webhook. It was tried on Kyverno 1.18.2
+  # and it breaks image verification: setting webhookConfiguration switches Kyverno to a
+  # fine-grained mutating webhook that never runs the imageVerify handler, so no
+  # signature is ever checked, the `kyverno.io/verify-images` annotation is never written,
+  # and the only thing left denying the pod is `required: true` in the validate phase.
+  #
+  # That failure is the dangerous kind. The unsigned-image test still fails, so the policy
+  # looks like it works. What actually happens is that *every* matching image is denied,
+  # signed ones included, and the first thing to find out would have been a production
+  # deploy that could not start a pod. Measured on a real cluster: 5.5s and "no signatures
+  # found" with verification running, 0.1s and "image is not verified" with it silently
+  # skipped.
+  #
+  # The webhook is narrowed to the `checkout` namespace instead through the Kyverno
+  # install's own config, which does not disturb the verification path. See
+  # kyverno-config-patch.yaml.
+
+  rules:
+    - name: verify-cosign-keyless-signature
+      match:
+        any:
+          - resources:
+              # Pod, not Deployment. Every workload becomes a Pod, so this one kind covers
+              # Deployments, Jobs, DaemonSets and a bare `kubectl run` alike, and there is
+              # no way to route around it by picking a different controller. The visible
+              # effect is that an unsigned image is accepted at `kubectl apply` and denied
+              # when the ReplicaSet tries to create a pod, so the deploy fails on
+              # `rollout status` rather than on the apply.
+              kinds:
+                - Pod
+              # The app namespace only. This policy has no opinion about monitoring,
+              # logging, kube-system or anything else. Paired with the namespaceSelector
+              # in kyverno-config-patch.yaml, which is what keeps requests from other
+              # namespaces from reaching the webhook at all.
+              namespaces:
+                - checkout
+      verifyImages:
+        # Enforce, not Audit. Audit is the correct first step when rolling this out to a
+        # cluster with existing workloads: flip this to `Audit`, apply, then read
+        # `kubectl get policyreport -n checkout` for a day to find the images that would
+        # have been blocked, and only then set Enforce. Landing straight on Enforce here
+        # is safe for a different reason than confidence: the rule matches exactly one
+        # repository, and the only thing that writes that repository is cd.yml, which
+        # signs.
+        - failureAction: Enforce
+
+          # The ECR repository, and nothing else. The account id is a wildcard because it
+          # differs per environment and the manifests do not contain account ids
+          # (see k8s/logging-prod for the same constraint). The trailing `*` covers both
+          # the `:sha` tag the build pushes and the `@sha256:` digest the deploy applies.
+          #
+          # Every other image in the namespace, including the curlimages/curl smoke test
+          # in cd.yml, is outside this glob and unaffected.
+          imageReferences:
+            - "*.dkr.ecr.*.amazonaws.com/pp/checkout-api*"
+
+          # `required: true` is the field that makes this a control rather than a
+          # suggestion. Without it, an image that produced no verification result at all
+          # is admitted, which is the failure mode where the policy looks green and
+          # enforces nothing.
+          required: true
+
+          # Resolve the tag to a digest and pin it into the pod spec. The deploy already
+          # applies a digest, so this normally changes nothing, and it closes the gap for
+          # anything applied by hand: verifying a tag and then letting the kubelet pull
+          # that tag again is a time-of-check-to-time-of-use hole, because a tag can be
+          # repointed between the two.
+          mutateDigest: true
+          verifyDigest: true
+
+          attestors:
+            - count: 1
+              entries:
+                # Keyless, matching how cd.yml signs. There is no public key to
+                # distribute because there is no private key: the signing identity is
+                # the workflow's GitHub OIDC token, and the certificate Fulcio issued
+                # for it records which repository and which issuer produced the image.
+                #
+                # These two values are the same pair cd.yml passes to `cosign verify`
+                # (--certificate-identity-regexp / --certificate-oidc-issuer). They must
+                # stay in step: the subject is the identity, and without the anchored
+                # regexp any repository whose URL merely contains this string would pass.
+                - keyless:
+                    subjectRegExp: "^https://github\\.com/BimsaraGunarathna/progress-partners-assessment/"
+                    issuer: "https://token.actions.githubusercontent.com"
+                    rekor:
+                      # The public transparency log. Verification checks that the
+                      # signature was recorded there, which is what makes a stolen or
+                      # backdated signature detectable rather than merely valid.
+                      url: https://rekor.sigstore.dev
+                      # Do not skip the log check. `ignoreTlog: true` would accept a
+                      # signature that appears nowhere public, which removes the reason
+                      # keyless signing is trustworthy at all.
+                      ignoreTlog: false

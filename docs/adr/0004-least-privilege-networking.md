@@ -15,25 +15,36 @@ has two jobs: define the layers, and define how we pay the tax.
 | Layer | Control | Catches |
 |---|---|---|
 | 1. Subnet | 3 tiers per AZ: public (ALB only), private (pods), **data (no NAT route)** | A compromised database or cache cannot call out. Exfiltration needs a second hop |
-| 2. Instance | Security groups **referencing other security groups** wherever the caller is a known workload. **No port 22 anywhere**, SSM Session Manager instead | Lateral movement between tiers. Removes the bastion, the SSH key distribution problem, and the audit finding |
+| 2. Instance | Security groups **referencing other security groups** wherever the caller is a known workload (the pattern for real AWS, not built here, see below). **No port 22 anywhere**, SSM Session Manager instead | Lateral movement between tiers. Removes the bastion, the SSH key distribution problem, and the audit finding |
 | 3. Pod | Cilium `NetworkPolicy`, **default-deny per namespace**, explicit egress allow-lists | Lateral movement *inside* the cluster, which layers 1–2 cannot see at all |
-| 4. Identity | EKS **Pod Identity** per service. No node-role permissions, no wildcards | A compromised pod gets that service's permissions, not the node's, i.e. not every service's |
+| 4. Identity | **IRSA**, one IAM role per service account. No node-role permissions, no wildcards | A compromised pod gets that service's permissions, not the node's, i.e. not every service's |
 
 Layer 3 is the one usually missing: without NetworkPolicy, layer 1's subnet design protects nothing once an
 attacker is inside any container.
 
-**Layer 2, honestly.** "Never CIDRs" is the wrong absolute, and this repo is the counterexample: the VPC
-endpoint security group takes a CIDR rule because its callers are *every* workload in the VPC and the CIDR
-is the VPC's own, so it cannot widen beyond a boundary that already contains it. A source-SG
-reference would have to name every future workload SG and fails open the day someone forgets one. The rule
-that holds: source SG for a known workload, CIDR only when it is the VPC's block.
+**Layer 2, honestly.** No SG-to-SG rule exists in this repository, because the Terraform creates exactly one
+security group, the VPC endpoint one in
+[`endpoints.tf`](../../terraform/modules/network/endpoints.tf), and there is nothing for it to reference. On
+real AWS the data tier and the node groups are separate SGs and source-SG referencing is the pattern. The
+caveat holds either way: "never CIDRs" is the wrong absolute, because that endpoint SG's callers are *every*
+workload in the VPC and the CIDR is the VPC's own, so it cannot widen beyond a boundary that already contains
+it, while a source-SG reference there would have to name every future workload SG and fails open the day
+someone forgets one. The rule: source SG for a known workload, CIDR only when it is the VPC's block.
 
-**Layer 4 is specified here and NOT implemented in this repository's Terraform.** There is no
-`aws_eks_pod_identity_association` and no per-service role, because the sample application makes no AWS
-calls. What exists is the node role carrying ECR read and SSM, so every pod on a node can use both, exactly
-the state this layer replaces, called out rather than implied away. (It carried `AmazonEKS_CNI_Policy` too,
-and dropping the VPC CNI dropped that with it, so no pod can create or attach an ENI.) See known weaknesses in
-[`README.md`](../../README.md).
+**Layer 4 is implemented, for one service.**
+[`irsa.tf`](../../terraform/modules/cluster/irsa.tf) registers the cluster's OIDC issuer with IAM and creates
+the one role a workload here needs: Fluent Bit's, trust policy pinning `sub` to
+`system:serviceaccount:logging:fluent-bit`, permissions limited to writing one CloudWatch log group.
+[`k8s/logging-prod`](../../k8s/logging-prod/kustomization.yaml) annotates that service account with the role
+ARN and deletes the static keys dev uses. That is IRSA, the OIDC web-identity federation, not EKS Pod
+Identity: Pod Identity needs the `eks-pod-identity-agent` addon plus an association per workload, nothing
+here declares that addon, and it is the better greenfield default to move to when it does.
+
+Two limits. `enable_irsa` is false in dev, since the emulator provisions a cluster with an empty identity
+block and there is no issuer to register, so this code is plan-validated and has never been applied. And
+every other pod still runs on the node role carrying ECR read and SSM, exactly the state this layer replaces,
+called out rather than implied away. (It carried `AmazonEKS_CNI_Policy` too, and dropping the VPC CNI dropped
+that with it, so no pod can create or attach an ENI.) See known weaknesses in [`README.md`](../../README.md).
 
 **Egress is allow-listed, not just ingress.** Ingress stops attackers getting in, egress stops PII getting
 out. VPC endpoints for S3, ECR, KMS, Secrets Manager and CloudWatch Logs leave private subnets needing
@@ -42,33 +53,32 @@ almost no internet egress, which via ECR pulls is also the largest single cut to
 ### mTLS between services, and what we actually get
 
 [ADR-0003](0003-pii-encryption.md) requires pod-to-pod traffic encrypted: **Cilium with WireGuard
-transparent encryption**, one flag, no sidecars. The two halves get conflated, so precisely:
+transparent encryption**, one flag, no sidecars. The two halves get conflated, so precisely: it **does**
+encrypt all pod-to-pod traffic between nodes, which satisfies "encrypted in transit" for an auditor and for a
+real attacker on the network path. It **does not** give per-workload mutual authentication, because
+encryption is node-to-node and authorisation is Cilium's identity model, not a certificate the receiving
+workload verifies.
 
-- It **does** encrypt all pod-to-pod traffic between nodes, satisfying "encrypted in transit" for an auditor
-  and for a real attacker on the network path.
-- It **does not** give per-workload mutual authentication. Encryption is node-to-node, and authorisation is
-  Cilium's identity model, not a certificate the receiving workload verifies.
-
-Where we need real per-workload identity (the identity service holding tier-3 PII), that service
-terminates its own TLS with a SPIFFE certificate from cert-manager and verifies the client's. One service
-doing real mTLS beats forty claiming it.
+Where we need real per-workload identity (the identity service holding tier-3 PII), that service terminates
+its own TLS with a SPIFFE certificate from cert-manager and verifies the client's. One service doing real
+mTLS beats forty claiming it.
 
 ### Paying the debugging tax
 
 1. **Audit mode first.** Cilium logs what *would* have been denied for two weeks. Nothing is enforced on
    traffic we have not first observed.
-2. **Hubble is on**, so "which policy dropped this?" is a 30-second flow-log answer. Cheapest thing
-   in this ADR, and the one that decides whether anyone keeps the policies on.
-3. **A denied flow is an alert, not a mystery.** Drops are a dashboarded metric, and a spike after a deploy
-   pages the deploying team.
+2. **Hubble is on**, so "which policy dropped this?" is a 30-second flow-log answer. Cheapest thing in this
+   ADR, and the one that decides whether anyone keeps the policies on.
+3. **Drops are a metric, and a spike after a deploy pages the deploying team.** A denied flow should not
+   arrive as a mystery.
 4. **Policies live with the service.** A team that owns its policy fixes it. A team that files a ticket
    against platform learns to ask for `0.0.0.0/0`.
 
 ### CIDR sizing
 
-Cilium replaces the VPC CNI, so: do pods get VPC-routable IPs? Under ENI IPAM they would. Under overlay mode
-(VXLAN, cluster-pool IPAM) they get an address from Cilium's pool and the VPC never sees them. Routable pod
-IPs buy four things, and we collect none:
+Cilium replaces the VPC CNI, so do pods get VPC-routable IPs? Under ENI IPAM yes. Under overlay mode (VXLAN,
+cluster-pool IPAM) they take an address from Cilium's pool and the VPC never sees them. Routable pod IPs buy
+four things, and we collect none:
 
 | What it buys | Used here? |
 |---|---|
@@ -79,20 +89,17 @@ IPs buy four things, and we collect none:
 
 So: **overlay mode, pods on `100.64.0.0/16`** (CGNAT, `/24` per node for 256 nodes, non-routable in the VPC
 by construction, so it cannot collide with a peer's addressing during the migration). VPC subnets then carry
-node ENIs, the NLB, endpoint ENIs and the data tier: nothing that scales with pod count. At the peak fleet
-from [architecture.md §2](../architecture.md#2-compute), 34 nodes across 3 AZs, a private subnet holds ~12
-node ENIs, 5 endpoint ENIs and an NLB ENI. Call it 20, double it for a surge replacement during a cluster
-upgrade: 40.
+node ENIs, the NLB, endpoint ENIs and the data tier, nothing that scales with pod count. At the peak fleet of
+34 nodes across 3 AZs ([architecture.md §2](../architecture.md#2-compute)) a private subnet holds ~20 ENIs,
+doubled for a surge replacement during a cluster upgrade: 40.
 
 | Subnet size | Usable IPs | Verdict |
 |---|---|---|
 | `/24` | 251 | Works, and leaves nothing for a mistake. A subnet cannot be resized |
 | **`/22` per subnet per tier per AZ** | **1,019** | Chosen. 25x the peak requirement, nine of them out of a `/16` |
-| `/20` | 4,091 | What this used to be, sized for VPC-CNI pod IPs. Paying for a property we just decided not to use |
+| `/20` | 4,091 | What this used to be, sized for VPC-CNI pod IPs we then decided not to use |
 
-The earlier version sized `/20`s on "pods consume subnet IPs" and then declared two paragraphs later that
-Cilium replaces the VPC CNI. Both could not be true. IPv4 is cheap but not free, and an over-carved VPC blocks
-the peering request two years out.
+IPv4 is cheap but not free, and an over-carved VPC blocks the peering request two years out.
 
 ## Consequences
 
@@ -105,6 +112,9 @@ the peering request two years out.
   only the Service. Moving to ENI IPAM later is a cluster rebuild, not a flag.
 - **Nothing installs Cilium in this repository.** Like ingress-nginx and cert-manager it layers on top of
   the Terraform, so the clusters this code provisions have no CNI until it is installed.
+- **IRSA ties role trust to one cluster's OIDC issuer**, so rebuilding a cluster mints a new issuer and every
+  role's trust policy has to be re-pointed. One Terraform apply, but not a step a rebuild can skip. Layer 4
+  also gets no coverage in dev, since `enable_irsa` is off there.
 - **SSM instead of SSH** means broken SSM leaves no shell. Accepted: nodes are cattle, so the recovery path
   is to replace one.
 - **VPC endpoints cost ~$7.50/month each per AZ**, ~$130/month across 3 AZs, still ahead once ECR pulls
@@ -114,10 +124,10 @@ the peering request two years out.
 
 **Istio (or any sidecar mesh).** Gives per-workload mTLS, L7 policy and
 [ADR-0002](0002-service-communication.md)'s retry/timeout behaviour in one package. Rejected on overhead: at
-~100 pods peak, a sidecar at 100m CPU and 100 MiB is **~10 vCPU and ~10 GiB of pure infrastructure**, three
-of our 34 nodes running nothing but proxies, plus two extra hops inside a 200 ms p99 budget. Reconsider at
-~20+ services or if per-workload mTLS becomes a hard audit requirement. Ambient mesh removes much of this
-objection and is what I would re-evaluate in six months.
+~100 pods peak, a sidecar at 100m CPU and 100 MiB is **~10 vCPU and ~10 GiB of pure infrastructure**, three of
+our 34 nodes running nothing but proxies, plus two extra hops inside a 200 ms p99 budget. Reconsider at ~20+
+services or if per-workload mTLS becomes a hard audit requirement. Ambient mesh removes much of this objection
+and is what I would re-evaluate in six months.
 
 **Security groups for pods instead of NetworkPolicy.** Capped by branch ENIs per node, cannot express "this
 namespace may not talk to that namespace", and ties pod identity to an AWS construct absent from local and

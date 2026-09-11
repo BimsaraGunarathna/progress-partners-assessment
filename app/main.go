@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -31,6 +32,7 @@ type config struct {
 	serviceName     string
 	drainDelay      time.Duration
 	shutdownTimeout time.Duration
+	chaosHooks      bool
 }
 
 type server struct {
@@ -159,16 +161,23 @@ func (s *server) handleReady(w http.ResponseWriter, r *http.Request) {
 // handleCheckout stands in for real work. The fail and delay parameters exist so the
 // alerting rules in Task 4 can be demonstrated firing against a real signal rather than
 // described in prose.
+//
+// They are gated behind CHAOS_HOOKS because they take no credential: left on, anyone who
+// can reach the Service can drive the error ratio to 100% or hold connections open until
+// the pod runs out of them. A drill turns them on for the pods it is drilling and turns
+// them off again. Production runs without them.
 func (s *server) handleCheckout(w http.ResponseWriter, r *http.Request) {
-	if d := r.URL.Query().Get("delay"); d != "" {
-		if ms, err := strconv.Atoi(d); err == nil && ms > 0 && ms <= 10000 {
-			time.Sleep(time.Duration(ms) * time.Millisecond)
+	if s.cfg.chaosHooks {
+		if d := r.URL.Query().Get("delay"); d != "" {
+			if ms, err := strconv.Atoi(d); err == nil && ms > 0 && ms <= 10000 {
+				time.Sleep(time.Duration(ms) * time.Millisecond)
+			}
 		}
-	}
 
-	if r.URL.Query().Get("fail") == "true" {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "checkout failed"})
-		return
+		if r.URL.Query().Get("fail") == "true" {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "checkout failed"})
+			return
+		}
 	}
 
 	writeJSON(w, http.StatusOK, map[string]string{
@@ -192,10 +201,17 @@ func main() {
 		serviceName:     envOr("SERVICE_NAME", "checkout-api"),
 		drainDelay:      envDuration("DRAIN_DELAY", 5*time.Second),
 		shutdownTimeout: envDuration("SHUTDOWN_TIMEOUT", 25*time.Second),
+		chaosHooks:      envFlag("CHAOS_HOOKS"),
 	}
 
 	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	srv := newServer(cfg)
+
+	if cfg.chaosHooks {
+		// Loud on purpose. If this line shows up in a production pod's logs, someone left
+		// a drill switched on.
+		log.Warn("fault injection hooks enabled on /api/checkout", "env", "CHAOS_HOOKS")
+	}
 
 	httpServer := &http.Server{
 		Addr:              cfg.addr,
@@ -246,6 +262,17 @@ func envOr(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+// envFlag reads an opt-in switch. Anything other than an explicit yes is off, so a typo
+// in a manifest fails closed rather than quietly enabling the thing.
+func envFlag(key string) bool {
+	switch strings.ToLower(os.Getenv(key)) {
+	case "1", "true", "on", "yes":
+		return true
+	default:
+		return false
+	}
 }
 
 func envDuration(key string, fallback time.Duration) time.Duration {

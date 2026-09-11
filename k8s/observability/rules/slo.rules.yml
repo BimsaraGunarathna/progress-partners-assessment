@@ -8,27 +8,53 @@ groups:
   # and an inhibit rule matching a label the alert does not carry silently never
   # inhibits. A bare `sum()` drops every label, so the alerts derived from it arrive
   # unlabelled and the routing logic quietly does nothing.
+  #
+  # The `or on(namespace)` fallback on each numerator is load-bearing, and its absence
+  # was a real bug here. A service that has never served a 5xx has no
+  # `http_requests_total{status="5xx"}` series at all, so the numerator is an empty
+  # vector, and empty divided by anything is empty. Every one of these rules therefore
+  # recorded nothing for the whole healthy life of the service, which is the same output
+  # a rule with a typo in it produces. The constraint is that an absent 5xx series must
+  # read as a real 0 and not as no-data, so the fallback multiplies the total-traffic
+  # rate by zero. It carries the right `namespace` label and it evaluates whenever there
+  # is any traffic to divide by.
   - name: slo-recording
     interval: 15s
     rules:
       - record: job:http_error_ratio:rate5m
         expr: |
-          sum by (namespace) (rate(http_requests_total{status="5xx"}[5m]))
+          (
+            sum by (namespace) (rate(http_requests_total{status="5xx"}[5m]))
+              or on(namespace)
+            (sum by (namespace) (rate(http_requests_total[5m])) * 0)
+          )
             /
           clamp_min(sum by (namespace) (rate(http_requests_total[5m])), 0.001)
       - record: job:http_error_ratio:rate30m
         expr: |
-          sum by (namespace) (rate(http_requests_total{status="5xx"}[30m]))
+          (
+            sum by (namespace) (rate(http_requests_total{status="5xx"}[30m]))
+              or on(namespace)
+            (sum by (namespace) (rate(http_requests_total[30m])) * 0)
+          )
             /
           clamp_min(sum by (namespace) (rate(http_requests_total[30m])), 0.001)
       - record: job:http_error_ratio:rate1h
         expr: |
-          sum by (namespace) (rate(http_requests_total{status="5xx"}[1h]))
+          (
+            sum by (namespace) (rate(http_requests_total{status="5xx"}[1h]))
+              or on(namespace)
+            (sum by (namespace) (rate(http_requests_total[1h])) * 0)
+          )
             /
           clamp_min(sum by (namespace) (rate(http_requests_total[1h])), 0.001)
       - record: job:http_error_ratio:rate6h
         expr: |
-          sum by (namespace) (rate(http_requests_total{status="5xx"}[6h]))
+          (
+            sum by (namespace) (rate(http_requests_total{status="5xx"}[6h]))
+              or on(namespace)
+            (sum by (namespace) (rate(http_requests_total[6h])) * 0)
+          )
             /
           clamp_min(sum by (namespace) (rate(http_requests_total[6h])), 0.001)
 
@@ -36,10 +62,12 @@ groups:
   # ratio is NaN at 3am on a quiet service, and NaN comparisons silently never fire.
   # That is an alert broken in exactly the way you cannot see.
   #
-  # Note the limit of that guard, since it is easy to over-claim: clamp_min saves the
-  # case where the counter exists and its rate is zero. It does nothing for the case
-  # where the series is absent entirely, because the expression is then empty and there
-  # is nothing to clamp. That case is covered by NoScrapeTargets below, not here.
+  # Note the limit of both guards, since it is easy to over-claim. clamp_min saves the
+  # case where the total counter exists and its rate is zero, and the numerator fallback
+  # saves the case where only the 5xx series is missing. Neither saves the case where the
+  # metric is absent entirely: both sides are then empty, so there is nothing to clamp
+  # and nothing to fall back to. That case is covered by NoScrapeTargets below, not here,
+  # and it belongs there, because no series really is no data.
 
   - name: slo-burn-rate
     rules:
@@ -61,6 +89,12 @@ groups:
           description: "1h error ratio {{ $value | humanizePercentage }} against a 0.1% budget."
           runbook_url: "https://github.com/BimsaraGunarathna/progress-partners-assessment/blob/main/docs/runbooks/error-budget-burn.md"
 
+      # A ticket, not a page, which is the whole point of running two windows instead of
+      # one threshold. At 6x the budget lasts about five days, so there is a working day
+      # to spend on the cause and nothing is gained by waking someone at 3am for it. The
+      # 14.4x rule above is the one with hours to spare, and it pages. Sending both to the
+      # pager would train the on-call to close slow-burn pages without reading them, which
+      # is how the fast one gets missed too.
       - alert: ErrorBudgetBurnSlow
         expr: |
           job:http_error_ratio:rate6h > (6 * 0.001)
@@ -68,7 +102,7 @@ groups:
           job:http_error_ratio:rate30m > (6 * 0.001)
         for: 15m
         labels:
-          severity: page
+          severity: ticket
         annotations:
           summary: "Error budget burning at 6x"
           runbook_url: "https://github.com/BimsaraGunarathna/progress-partners-assessment/blob/main/docs/runbooks/error-budget-burn.md"
@@ -91,31 +125,51 @@ groups:
 
   - name: capacity-and-health
     rules:
-      # A ticket, not a page. Deliberately: 3 replicas behind a PDB of maxUnavailable 25%
-      # means losing one is reduced headroom, not an outage. If users were actually
+      # A ticket, not a page. Deliberately: a PDB of maxUnavailable 25% means losing a
+      # quarter of the fleet is reduced headroom, not an outage. If users were actually
       # affected, the burn-rate alerts above would fire, and those page.
       #
-      # `or on() vector(0)` is load-bearing and was a real bug here. `count()` over a
-      # vector that matches nothing returns an EMPTY vector, not 0, so when every pod
-      # disappears, `count(...) < 3` has nothing to compare and the alert that exists to
-      # catch missing replicas goes silent in the one case where all of them are missing.
-      # The fallback substitutes 0 so the comparison still evaluates. There is a unit
-      # test for exactly this in slo.rules.test.yml, because the failure is invisible in
-      # the UI: the rule reports health=ok either way.
+      # The threshold is a proportion, not a count, and that was a real bug here. The
+      # rule used to read `count(up == 1) < 3`, which encodes the replica count at the
+      # time it was written. The HPA scales this deployment, so once it sits at 20 a drop
+      # to 5 is three quarters of the fleet gone and 5 is still not fewer than 3. The
+      # alert went quiet in the worst case it had. A ratio against the replicas that
+      # exist tracks the HPA for free and expresses the PDB's 25% directly.
       #
-      # `namespace` is set as a static label rather than inherited: the fallback
-      # `vector(0)` carries no labels at all, so without this the alert arrives
-      # unlabelled precisely in the outage case, and Alertmanager cannot group or
-      # inhibit it.
+      # The denominator is the pods Prometheus can see in service discovery, because
+      # kube-state-metrics is not in this stack, so kube_deployment_spec_replicas does
+      # not exist to compare against. Both terms therefore come from the same `up`
+      # series. The limit of that, worth stating rather than discovering during an
+      # incident: pods the scheduler never placed are absent from both sides, so a
+      # deployment stuck at 5 of a desired 20 reads as 5 of 5 and stays quiet. Catching
+      # unschedulable replicas needs the desired count from the API server, and
+      # deploying kube-state-metrics is the fix if that case matters.
+      #
+      # Both fallbacks are load-bearing and each covers a different absence. `count()`
+      # over a vector that matches nothing returns an EMPTY vector, not 0, so when every
+      # pod disappears the comparison has nothing to evaluate and the alert that exists
+      # to catch missing replicas goes silent in the one case where all of them are
+      # missing. `or on() vector(0)` substitutes 0 on the numerator, and clamping the
+      # denominator's own fallback to 1 keeps the division defined instead of empty.
+      # There is a unit test for exactly this in slo.rules.test.yml, because the failure
+      # is invisible in the UI: the rule reports health=ok either way.
+      #
+      # `namespace` is set as a static label rather than inherited: `count()` drops every
+      # label and `vector(0)` carries none, so without this the alert arrives unlabelled
+      # and Alertmanager cannot group or inhibit it.
       - alert: ReplicasDegraded
         expr: |
-          (count(up{job="kubernetes-pods", namespace="checkout"} == 1) or on() vector(0)) < 3
+          (
+            (count(up{job="kubernetes-pods", namespace="checkout"} == 1) or on() vector(0))
+              /
+            clamp_min(count(up{job="kubernetes-pods", namespace="checkout"}) or on() vector(0), 1)
+          ) < 0.75
         for: 15m
         labels:
           severity: ticket
           namespace: checkout
         annotations:
-          summary: "Fewer than 3 checkout-api replicas are up"
+          summary: "Only {{ $value | humanizePercentage }} of checkout-api replicas are up, below the 75% floor"
           runbook_url: "https://github.com/BimsaraGunarathna/progress-partners-assessment/blob/main/docs/runbooks/pods-not-ready.md"
 
       # Pages, because a scrape target that has vanished means the alerts above have

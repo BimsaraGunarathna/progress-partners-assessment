@@ -35,6 +35,7 @@ terraform.rc
 
 # Build output
 app/bin/
+app/app
 
 # OS cruft
 .DS_Store

@@ -90,7 +90,7 @@ jobs:
       # job. That is a much smaller hole than "the scan result does not describe the
       # running image".
       - name: Scan the pushed image by digest
-        uses: aquasecurity/trivy-action@2736533278103862a861f4a35ebac3e97854d956 # master
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: ${{ steps.login.outputs.registry }}/${{ env.ECR_REPOSITORY }}@${{ steps.push.outputs.digest }}
           exit-code: "1"
@@ -191,10 +191,19 @@ jobs:
         run: |
           test -n "$DIGEST" || { echo "::error::No image digest to deploy"; exit 1; }
           aws eks update-kubeconfig --name pp-dev --region "$AWS_REGION"
+          # The manifests are applied at all because CI renders and schema-checks
+          # k8s/base but nothing else ever applies it, so a merged manifest change
+          # (probe, limit, policy) would otherwise pass every gate and reach no cluster.
+          #
+          # The digest is written into the manifest before it is applied, not patched in
+          # afterwards. Applying the base first left every deploy with an intermediate
+          # ReplicaSet revision pinned to the base tag checkout-api:1.0.0, which nothing
+          # can pull, and that broken revision is the one `rollout undo` lands on.
+          #
           # Digest, never a tag. A tag can be repointed at other content between the
           # scan and the pull. A digest is the content.
-          kubectl -n checkout set image deployment/checkout-api \
-            "checkout-api=${REGISTRY}/${ECR_REPOSITORY}@${DIGEST}"
+          (cd k8s/base && kustomize edit set image "checkout-api=${REGISTRY}/${ECR_REPOSITORY}@${DIGEST}")
+          kubectl apply -k k8s/base
           # The gate that makes this safe: block until the rollout is healthy, and fail
           # the job if it is not. Without --timeout, a wedged rollout hangs forever and
           # the pipeline reports neither success nor failure.
@@ -237,8 +246,8 @@ jobs:
         if: failure()
         run: |
           # rollout undo returns to the previous ReplicaSet, which is still present
-          # because revisionHistoryLimit is 5. This is why the deploy uses `set image`
-          # on a Deployment rather than recreating it.
+          # because revisionHistoryLimit is 5. This is why the deploy patches the
+          # existing Deployment rather than recreating it.
           kubectl -n checkout rollout undo deployment/checkout-api
           kubectl -n checkout rollout status deployment/checkout-api --timeout=5m
           echo "::error::Deploy failed and was rolled back automatically."
@@ -298,10 +307,43 @@ jobs:
           DIGEST: ${{ inputs.rollback_digest || needs.build.outputs.digest }}
           REGISTRY: ${{ steps.login.outputs.registry }}
         run: |
+          test -n "$DIGEST" || { echo "::error::No image digest to deploy"; exit 1; }
           aws eks update-kubeconfig --name pp-prod --region "$AWS_REGION"
-          kubectl -n checkout set image deployment/checkout-api \
-            "checkout-api=${REGISTRY}/${ECR_REPOSITORY}@${DIGEST}"
+          # Digest into the manifest, then apply, same as dev and for the same reason:
+          # applying the base tag first and patching afterwards leaves a revision that
+          # `rollout undo` can return to but no node can pull.
+          (cd k8s/base && kustomize edit set image "checkout-api=${REGISTRY}/${ECR_REPOSITORY}@${DIGEST}")
+          kubectl apply -k k8s/base
           kubectl -n checkout rollout status deployment/checkout-api --timeout=10m
+
+      # The same check dev runs, and prod needs it more, not less: readiness says the pod
+      # is up, not that the Service routes to it. Omitting it here meant the last gate
+      # before production traffic was the one run against a different cluster. See the
+      # dev job for why the securityContext and the label are load-bearing.
+      - name: Smoke test
+        run: |
+          kubectl -n checkout run "smoke-${GITHUB_RUN_ID}" --rm -i --restart=Never \
+            --image=curlimages/curl:8.11.1 \
+            --labels="checkout.pp/role=smoke-test" \
+            --overrides='{
+              "spec": {
+                "securityContext": {
+                  "runAsNonRoot": true,
+                  "runAsUser": 65532,
+                  "seccompProfile": {"type": "RuntimeDefault"}
+                },
+                "containers": [{
+                  "name": "smoke",
+                  "image": "curlimages/curl:8.11.1",
+                  "command": ["curl","-fsS","-m","10","http://checkout-api.checkout.svc.cluster.local/readyz"],
+                  "securityContext": {
+                    "allowPrivilegeEscalation": false,
+                    "readOnlyRootFilesystem": true,
+                    "capabilities": {"drop": ["ALL"]}
+                  }
+                }]
+              }
+            }'
 
       - name: Roll back on failure
         if: failure()

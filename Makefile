@@ -7,6 +7,9 @@
 #
 # Requires: docker, terraform >= 1.10, kubectl, go. Nothing else, and no AWS account.
 
+# bash, not the default /bin/sh: plan-all relies on pipefail, which dash lacks.
+SHELL := /bin/bash
+
 FLOCI_HOST_PORT ?= 4566
 CLUSTER         ?= pp-dev
 NAMESPACE       ?= checkout
@@ -25,7 +28,7 @@ AWS_ENV = AWS_ENDPOINT_URL=http://localhost:$(FLOCI_HOST_PORT) \
 .PHONY: help
 help:
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | \
-		awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2}'
+		awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-20s\033[0m %s\n", $$1, $$2}'
 
 # --- emulator ---------------------------------------------------------------------
 
@@ -53,7 +56,9 @@ dev: ## Provision the dev environment
 
 .PHONY: plan-all
 plan-all: ## Plan every environment (dev applied, staging and prod plan-validated)
-	@for e in dev staging prod; do \
+	# pipefail so a failed plan fails the target rather than being reduced to grep
+	# finding no summary line, which hides the actual error text.
+	@set -o pipefail; for e in dev staging prod; do \
 		echo "==> $$e"; \
 		$(AWS_ENV) terraform -chdir=terraform/envs/$$e init -input=false >/dev/null; \
 		$(AWS_ENV) terraform -chdir=terraform/envs/$$e plan -no-color | grep -E '^Plan:|^No changes'; \
@@ -80,9 +85,10 @@ deploy: image ## Load the image into the cluster and apply the manifests
 	KUBECONFIG=$(KUBECONFIG_PATH) kubectl -n $(NAMESPACE) rollout status deployment/checkout-api --timeout=3m
 
 .PHONY: observability
-observability: ## Install Prometheus, Alertmanager and the alert rules
+observability: ## Install Prometheus, Alertmanager, the alert rules and the Grafana dashboard
 	KUBECONFIG=$(KUBECONFIG_PATH) kubectl apply -k k8s/observability
 	KUBECONFIG=$(KUBECONFIG_PATH) kubectl -n monitoring rollout status deployment/prometheus --timeout=5m
+	KUBECONFIG=$(KUBECONFIG_PATH) kubectl -n monitoring rollout status deployment/grafana --timeout=5m
 
 .PHONY: logging
 logging: ## Install Fluent Bit, shipping container logs to CloudWatch Logs
@@ -94,6 +100,53 @@ logging: ## Install Fluent Bit, shipping container logs to CloudWatch Logs
 	KUBECONFIG=$(KUBECONFIG_PATH) kubectl -n logging set env daemonset/fluent-bit \
 		AWS_LOGS_HOST=$$(docker inspect pp-floci --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}')
 	KUBECONFIG=$(KUBECONFIG_PATH) kubectl -n logging rollout status daemonset/fluent-bit --timeout=5m
+
+# Pinned by version, applied straight from the release rather than vendored: see
+# k8s/admission/kustomization.yaml for why 5.7MB of CRD is not in this repository.
+KYVERNO_VERSION ?= v1.18.2
+
+.PHONY: admission
+admission: ## Install Kyverno and the image-signature admission policy
+	# --server-side because the CRDs carry annotations larger than the 256KB limit on
+	# client-side apply's last-applied-configuration, so a plain `kubectl apply` of this
+	# file fails with "metadata.annotations: Too long" on the first CRD.
+	KUBECONFIG=$(KUBECONFIG_PATH) kubectl apply --server-side -f \
+		https://github.com/kyverno/kyverno/releases/download/$(KYVERNO_VERSION)/install.yaml
+	# Only the admission controller matters for verifyImages. The other three exist for
+	# policy reports, generated resources and TTL cleanup, none of which this policy uses,
+	# so they are scaled away rather than left running and idle.
+	KUBECONFIG=$(KUBECONFIG_PATH) kubectl -n kyverno scale deploy \
+		kyverno-background-controller kyverno-cleanup-controller kyverno-reports-controller --replicas=0
+	# Narrows the generated webhooks to the checkout namespace, so failing closed does not
+	# mean the whole cluster fails closed. A merge patch, not an apply, because replacing
+	# this ConfigMap would drop upstream's resourceFilters.
+	KUBECONFIG=$(KUBECONFIG_PATH) kubectl -n kyverno patch cm kyverno --type merge \
+		--patch-file k8s/admission/kyverno-config-patch.yaml
+	KUBECONFIG=$(KUBECONFIG_PATH) kubectl -n kyverno rollout status deploy/kyverno-admission-controller --timeout=5m
+	# The policy is applied only after the webhook is answering. Applying it first leaves a
+	# ClusterPolicy the API server does not yet know the kind of.
+	KUBECONFIG=$(KUBECONFIG_PATH) kubectl apply -k k8s/admission
+
+# Override to render without applying: make deploy-logging-prod APPLY_FLAGS=--dry-run=server
+APPLY_FLAGS ?=
+
+.PHONY: deploy-logging-prod
+deploy-logging-prod: ## Apply k8s/logging-prod with the real Fluent Bit role ARN from Terraform
+	# The AWS account id is the one value the manifests cannot contain, so the placeholder
+	# ARN stays in k8s/logging-prod and the real one is substituted here from prod state.
+	# Deliberately without $(AWS_ENV) and without KUBECONFIG_PATH: those point at the local
+	# emulator and its dev cluster. This target talks to real AWS and a real cluster, so
+	# credentials and kubeconfig come from the caller's environment.
+	@set -o pipefail; \
+	arn=$$(terraform -chdir=terraform/envs/prod output -raw fluent_bit_role_arn) || exit 1; \
+	case "$$arn" in \
+		arn:aws:iam::[0-9]*:role/*) ;; \
+		*) echo "not a role ARN, refusing to apply: $$arn" >&2; exit 1 ;; \
+	esac; \
+	echo "==> fluent-bit role $$arn"; \
+	kubectl kustomize k8s/logging-prod \
+		| sed "s|arn:aws:iam::<ACCOUNT_ID>:role/pp-prod-fluent-bit|$$arn|" \
+		| kubectl apply $(APPLY_FLAGS) -f -
 
 # --- verification -----------------------------------------------------------------
 
@@ -160,6 +213,7 @@ manifests: ## Render every kustomization, so a broken overlay fails here and not
 	kubectl kustomize k8s/observability-prod >/dev/null
 	kubectl kustomize k8s/logging >/dev/null
 	kubectl kustomize k8s/logging-prod >/dev/null
+	kubectl kustomize k8s/admission >/dev/null
 	@echo "manifests render"
 
 .PHONY: tidy

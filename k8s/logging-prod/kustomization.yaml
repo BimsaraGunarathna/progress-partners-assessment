@@ -16,6 +16,26 @@ resources:
 # DaemonSet shipping to the wrong endpoint with the emulator's credentials still attached,
 # and nothing renders red. Names cannot drift like that.
 patches:
+  # IRSA. The annotation is what replaces the deleted static keys below: the IRSA
+  # mutating webhook built into EKS sees it, injects a web-identity token, and the SDK
+  # in the cloudwatch_logs plugin assumes the role. The role itself is created in
+  # terraform/modules/cluster/irsa.tf and scoped to this one service account and this
+  # environment's log group. The account id is the one deploy-time value this repository
+  # cannot know, so the ARN below stays a placeholder and is substituted at apply time.
+  # `make deploy-logging-prod` reads `terraform -chdir=terraform/envs/prod output -raw
+  # fluent_bit_role_arn`, rewrites this string in the rendered output, and pipes it to
+  # kubectl. Editing a real account id into this file is the thing that target avoids.
+  - target:
+      kind: ServiceAccount
+      name: fluent-bit
+    patch: |
+      apiVersion: v1
+      kind: ServiceAccount
+      metadata:
+        name: fluent-bit
+        namespace: logging
+        annotations:
+          eks.amazonaws.com/role-arn: arn:aws:iam::<ACCOUNT_ID>:role/pp-prod-fluent-bit
   - target:
       kind: DaemonSet
       name: fluent-bit

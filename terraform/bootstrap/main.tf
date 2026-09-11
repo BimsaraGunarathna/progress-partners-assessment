@@ -41,6 +41,13 @@ resource "aws_kms_key" "state" {
   enable_key_rotation     = true
   deletion_window_in_days = 30
 
+  # Guarded for the same reason the bucket is. Scheduling this key for deletion makes
+  # every state object in the bucket unreadable, so the versioning below stops being
+  # disaster recovery and the protected bucket is left holding ciphertext nobody can open.
+  lifecycle {
+    prevent_destroy = true
+  }
+
   tags = var.tags
 }
 

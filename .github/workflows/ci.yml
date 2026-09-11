@@ -125,7 +125,7 @@ jobs:
       # only available response is to disable the gate. A scanner that is switched off
       # protects nothing.
       - name: Scan image for vulnerabilities
-        uses: aquasecurity/trivy-action@2736533278103862a861f4a35ebac3e97854d956 # master
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: ${{ env.IMAGE_NAME }}:${{ github.sha }}
           format: table
@@ -136,7 +136,7 @@ jobs:
       # Second pass, non-blocking, uploading everything to the security tab, so
       # unfixable findings stay visible and tracked even though they do not block.
       - name: Report all findings to the security tab
-        uses: aquasecurity/trivy-action@2736533278103862a861f4a35ebac3e97854d956 # master
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         if: always()
         with:
           image-ref: ${{ env.IMAGE_NAME }}:${{ github.sha }}
@@ -175,6 +175,13 @@ jobs:
           # holds a repository token is the weakest link a pipeline usually has.
           KUBECONFORM_SHA256: 95f14e87aa28c09d5941f11bd024c1d02fdc0303ccaa23f61cef67bc92619d73
         run: |
+          # pipefail, because every check below is a pipe and the exit status of a pipe is
+          # the last command's. Without it, `kubectl kustomize` failing on a broken
+          # kustomization sends nothing down the pipe, kubeconform reports "0 resources
+          # found - Valid: 0" and exits 0, and the step passes. Reproduced against a
+          # deliberately bad path: exit 0. A gate that goes green when the renderer dies
+          # is the same defect this file documents elsewhere.
+          set -o pipefail
           curl -sSLo kubeconform.tar.gz \
             https://github.com/yannh/kubeconform/releases/download/v0.6.7/kubeconform-linux-amd64.tar.gz
           echo "${KUBECONFORM_SHA256}  kubeconform.tar.gz" | sha256sum -c -
@@ -190,6 +197,12 @@ jobs:
           # logging-prod is the overlay that strips the emulator's credentials and turns
           # TLS on. An overlay nothing renders is one that breaks the day it is needed.
           kubectl kustomize k8s/logging-prod | ./kubeconform -strict -summary -
+          # The Kyverno ClusterPolicy is a CustomResource, so no schema for it exists in
+          # the upstream Kubernetes JSON schema set. -ignore-missing-schemas keeps this
+          # from failing on a kind kubeconform cannot know about, and is scoped to this
+          # one render so it cannot silently weaken the checks above. It still catches
+          # what it can here: that the kustomization renders and the YAML parses.
+          kubectl kustomize k8s/admission | ./kubeconform -strict -ignore-missing-schemas -summary -
 
       # The gate that would have caught both alerting bugs found in review: `promtool`
       # parses every expression and the unit tests assert what each alert does on a given

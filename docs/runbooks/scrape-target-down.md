@@ -1,6 +1,6 @@
-# Runbook: ScrapeTargetDown
+# Runbook: ScrapeTargetDown / NoScrapeTargets
 
-**Severity:** page
+**Severity:** page (both)
 
 ## Why a monitoring failure is a page
 
@@ -8,9 +8,25 @@ Every other alert in this repository is computed from scraped metrics. When a ta
 being scraped, its alerts do not fire. They go **silent**, which looks identical to
 "everything is fine". The team believes it is covered while it is not.
 
-This is also why the Alertmanager config inhibits SLO alerts for a namespace whose target
-is down: without that, one scrape failure produces a page for the scrape plus derived
-pages for every SLO that just went blind.
+## What this alert does and does not silence
+
+The Alertmanager inhibitions are deliberately asymmetric, and it matters when you are
+reading a group of alerts and deciding what is real.
+
+`NoScrapeTargets` suppresses the SLO alerts for its namespace, along with
+`ReplicasDegraded`. With no targets at all, every one of those expressions is arithmetic
+over missing series, so the one useful page is that the service may be gone.
+
+`ScrapeTargetDown` suppresses only `ReplicasDegraded`, because that alert counts the same
+`up` series and cannot tell a pod that is down from a pod Prometheus merely cannot reach.
+It does **not** suppress the burn-rate or latency alerts. One unscrapeable pod out of
+twenty leaves nineteen still reporting, so a burn-rate page raised alongside this one is
+measured on real traffic and is a real breach. Treat it as such. This rule used to
+suppress every page in the namespace, which meant a genuine outage could hide behind a
+single sick pod.
+
+So if you are holding this page and a burn-rate page together, the burn is not an artefact
+of the scrape failure. Work it as an incident in its own right.
 
 ## Check
 
@@ -18,7 +34,7 @@ pages for every SLO that just went blind.
    ```
    kubectl -n checkout get pods -o wide
    ```
-   Pod gone → this is a workload incident; see [PodsNotReady](pods-not-ready.md).
+   Pod gone, so this is a workload incident. See [ReplicasDegraded](pods-not-ready.md).
    Pod running but not scraped → continue.
 
 2. **Can Prometheus reach it?**
@@ -44,7 +60,7 @@ pages for every SLO that just went blind.
    kubectl -n monitoring logs deploy/prometheus --tail=100
    kubectl -n monitoring top pod                     # OOM is the usual cause
    ```
-   Prometheus OOM at scale is almost always a cardinality event — someone shipped a label
+   Prometheus OOM at scale is almost always a cardinality event. Someone shipped a label
    with an unbounded value. See the cardinality budget in
    [ADR-0006](../adr/0006-observability-at-scale.md), and check what deployed recently.
 

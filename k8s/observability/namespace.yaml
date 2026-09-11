@@ -89,6 +89,48 @@ spec:
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
+  name: grafana
+  namespace: monitoring
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: grafana
+  policyTypes: [Ingress, Egress]
+  ingress:
+    # Same reasoning as Prometheus: no ingress object, so a browser gets here through
+    # `kubectl port-forward`, which is authenticated and audited. Grafana with anonymous
+    # viewer access reachable from an open hostname is a read of every metric in the
+    # cluster, which is the reconnaissance surface the default-deny policy exists to close.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+      ports:
+        - { protocol: TCP, port: 3000 }
+  egress:
+    # The datasource, and the only thing Grafana needs to reach. Panel queries are
+    # proxied server-side, so this one rule is what makes every graph on the dashboard
+    # work. Note what is absent: no 443 to the internet, which is why the analytics and
+    # update checks are disabled in the Deployment rather than left to fail.
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus
+      ports:
+        - { protocol: TCP, port: 9090 }
+    # DNS, to resolve the Prometheus Service name the datasource uses.
+    - to:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
   name: alertmanager
   namespace: monitoring
 spec:

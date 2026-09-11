@@ -205,10 +205,14 @@ The honest list. Everything here is a real gap, not a rhetorical one.
    Terraform, not anywhere. The alternatives are CodeBuild in the VPC or an SSM tunnel.
    This is the largest single gap in the pipeline, and it comes from two individually
    correct decisions that were never checked against each other.
-3. **No EKS Pod Identity.** ADR-0004 layer 4 specifies a role per service. What exists is
-   the node role carrying ECR read and SSM, which every pod on the node can use. The
-   sample app makes no AWS calls, so there was nothing to scope, but the control the ADR
-   describes is not implemented.
+3. **IRSA exists in staging and prod only, and is unverified.** ADR-0004 layer 4
+   specifies a role per service, and `terraform/modules/cluster/irsa.tf` now implements
+   it: the cluster's OIDC issuer registered with IAM, and one real per-service role,
+   Fluent Bit's log-shipping role, scoped to a single service account and a single log
+   group, annotated in `k8s/logging-prod`. Dev cannot enable it because the emulator
+   provisions a cluster with an empty identity block, so the code is plan-validated but
+   has never been applied, and every other pod still runs on the node role's ECR read
+   and SSM.
 4. **Cluster-admin still belongs to whoever ran the first apply.** Staging and prod now
    map the deploy role to the `pp:deploy` group with an `aws_eks_access_entry`, and that
    group's only permissions are the namespace-scoped Role in `k8s/base/rbac.yaml`. But
@@ -224,11 +228,12 @@ The honest list. Everything here is a real gap, not a rhetorical one.
    this code provisions has no pod networking until the platform layer lands. The local
    k3s cluster the evidence runs on uses flannel, which is why the NetworkPolicy results
    in [task2](evidence/task2-container.md) are k3s's enforcement and not Cilium's.
-6. **Only `dev` was applied.** `staging` and `prod` are plan-validated (52 and 64
-   resources, re-planned after the CNI change and the ECR move) and have never been
-   stood up.
+6. **Only `dev` was applied.** `staging` and `prod` are plan-validated (55 and 67
+   resources, re-planned after the CNI change, the ECR move, and the IRSA
+   roles) and have never been stood up.
 7. **A second `plan` on applied dev is not clean.** The cause is an emulator fidelity gap
-   in returned tags and `flow_log.iam_role_arn`, diagnosed and documented in
+   in returned tags, VPC endpoint policies, cluster logging and encryption config, and
+   `flow_log.iam_role_arn`, diagnosed and documented in
    [task1](evidence/task1-infrastructure.md).
 8. **The CloudWatch leg of log shipping is unverified.** Fluent Bit runs, tails and
    enriches records. Its AWS output plugin always speaks TLS and the emulator serves
@@ -236,13 +241,23 @@ The honest list. Everything here is a real gap, not a rhetorical one.
    [task4](evidence/task4-observability.md#where-this-stops-against-the-emulator-and-it-does-stop).
 9. **No traces.** OpenTelemetry with tail-based sampling is specified in ADR-0006 and not
    implemented. It needs a stateful collector tier.
-10. **No Grafana and no kube-state-metrics**, so there are no dashboards, and `up` has to
-    stand in for pod readiness, which cannot distinguish "not ready" from "not scraped".
-    The kubelet and cAdvisor jobs cover node and container metrics, and kube-state-metrics
-    is what would add object-level state (desired vs ready replicas, and so on). In
-    production this is `kube-prometheus-stack`.
-11. **Single-region.** Multi-region is not addressed anywhere, including in the ADRs.
-12. **The sample application is mine.** The assessment's app was not attached, and Ayham
+10. **No kube-state-metrics.** Grafana serves one provisioned golden-signals dashboard
+    driven by the SLO recording rules, but `up` still has to stand in for pod readiness,
+    which cannot distinguish "not ready" from "not scraped". The kubelet and cAdvisor jobs
+    cover node and container metrics, and kube-state-metrics is what would add
+    object-level state (desired vs ready replicas, and so on). In production this tier is
+    `kube-prometheus-stack`.
+11. **The admission webhook is a single point of failure by design.** Kyverno enforces
+    image signatures fail closed on the checkout namespace, which is the correct security
+    posture and also means a Kyverno outage stops checkout pods from starting. It runs one
+    replica with no PodDisruptionBudget here. Production needs three replicas, a PDB, and
+    IRSA on the Kyverno service account for ECR and Rekor access, stated in
+    `k8s/admission/verify-images.yaml` rather than hidden.
+12. **Single-region, and no standby.** Three AZs, one region. Argued rather than omitted in
+    [architecture.md §6](docs/architecture.md#6-rejected-multi-region), but the honest
+    version is that the recovery path is cross-region backups plus a Terraform rebuild, so
+    the RTO is hours and nothing here has ever tested a restore.
+13. **The sample application is mine.** The assessment's app was not attached, and Ayham
     Black confirmed on 13 Aug 2026 that any relevant application is acceptable. It is
     deliberately trivial. The graded surface is the container, not the business logic.
 
@@ -301,3 +316,7 @@ honest reason to keep the section: the pattern did not stop once it had been nam
 │   └── runbooks/             one per alert; alerts link here by URL
 └── evidence/                 captured command output per task
 ```
+
+**If this is submitted as a zip rather than a clone, delete `question/` and `answers/`
+first.** Both are gitignored interview prep, so a clone never sees them and an archive of
+the working directory does.

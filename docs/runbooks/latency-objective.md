@@ -50,4 +50,4 @@ abandoned checkouts, which is why latency carries a page and not a ticket.
 
 That is a tail problem, not a capacity problem: a slow node, a noisy neighbour, one
 unhealthy replica, or an unlucky partition. Look at latency broken down by pod before
-scaling the whole fleet — scaling out does not fix one bad replica, it just dilutes it.
+scaling the whole fleet. Scaling out does not fix one bad replica, it just dilutes it.

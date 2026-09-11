@@ -57,6 +57,12 @@ module "cluster" {
     "coredns"    = "v1.11.4-eksbuild.2"
     "kube-proxy" = "v1.31.3-eksbuild.2"
   }
+
+  # Pod identity (ADR-0004): register the OIDC issuer with IAM and create the Fluent Bit
+  # shipping role, scoped to this environment's container log group. Off in dev only
+  # because the emulator has no issuer to register.
+  enable_irsa        = true
+  log_shipping_group = "/pp/staging/containers"
 }
 
 output "cluster_name" {
@@ -65,5 +71,9 @@ output "cluster_name" {
 
 output "cluster_endpoint" {
   value = module.cluster.cluster_endpoint
+}
+
+output "fluent_bit_role_arn" {
+  value = module.cluster.fluent_bit_role_arn
 }
 

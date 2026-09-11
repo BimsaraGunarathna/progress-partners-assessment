@@ -11,7 +11,7 @@ these records reference rather than repeat.
 | [0001](0001-strangler-fig-migration.md) | Strangler fig **via a modular monolith**, four stages, rollback defined per stage | The 2-week dead-but-warm window that makes rollback real |
 | [0002](0002-service-communication.md) | gRPC on the request path, MSK events everywhere else | 5 sync hops = 99.5% composite availability. 3 retries × 3 hops = 27x amplification |
 | [0003](0003-pii-encryption.md) | KMS envelope encryption with cached data keys, PII tiered by blast radius | Per-record KMS calls = **$78,000/month** and throttled in most regions |
-| [0004](0004-least-privilege-networking.md) | Four layers: subnet, SG, NetworkPolicy, pod identity. Cilium + WireGuard, no sidecars | A sidecar mesh at peak = **~10 vCPU and ~10 GiB** of pure overhead |
+| [0004](0004-least-privilege-networking.md) | Four layers: subnet, SG, NetworkPolicy, IRSA. Cilium + WireGuard, no sidecars | A sidecar mesh at peak = **~10 vCPU and ~10 GiB** of pure overhead |
 | [0005](0005-data-ownership.md) | Database per service, extracted by CDC, outbox + saga | 100 pods × 10 connections = the entire connection budget of one primary |
 | [0006](0006-observability-at-scale.md) | SLO burn-rate alerting, hard cardinality budget | 10,000 series/service. One `user_id` label makes that unbounded |
 

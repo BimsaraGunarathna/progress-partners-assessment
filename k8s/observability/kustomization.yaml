@@ -7,6 +7,7 @@ resources:
   - namespace.yaml
   - prometheus.yaml
   - alertmanager.yaml
+  - grafana.yaml
 
 # Both the scrape config and the alert rules are generated from real files on disk
 # rather than embedded as literal blocks in a ConfigMap manifest.
@@ -19,6 +20,11 @@ resources:
 # The generated names carry a content hash, so editing a rule changes the ConfigMap name
 # and rolls the Prometheus pod. That is the reload mechanism, and it is why
 # --web.enable-lifecycle is not enabled: no unauthenticated reload endpoint needed.
+#
+# Grafana's provisioning follows the same rule for the same reason. A dashboard pasted
+# into a ConfigMap literal is a dashboard no tool can parse, and one saved through the UI
+# lives in a sqlite file on an emptyDir. Both end up undiffable. As a JSON file on disk it
+# is reviewable in a pull request, and the content hash rolls the pod when a panel changes.
 configMapGenerator:
   - name: prometheus-config
     files:
@@ -26,3 +32,12 @@ configMapGenerator:
   - name: prometheus-rules
     files:
       - slo.rules.yml=rules/slo.rules.yml
+  - name: grafana-provisioning-datasources
+    files:
+      - datasources.yaml=config/grafana-datasources.yaml
+  - name: grafana-provisioning-dashboards
+    files:
+      - dashboards.yaml=config/grafana-dashboard-provider.yaml
+  - name: grafana-dashboards
+    files:
+      - checkout-api-golden-signals.json=dashboards/checkout-api-golden-signals.json

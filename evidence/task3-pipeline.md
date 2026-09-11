@@ -139,6 +139,7 @@ token undoes the pinning everywhere else.
 | Build integrity | One build, one digest. The image scanned is the image signed and deployed |
 | Provenance | SLSA provenance + SBOM attached at push, cosign keyless signature after the scan passes |
 | Deploy integrity | `cosign verify` immediately before the prod deploy |
+| Admission integrity | Kyverno re-verifies the signature in-cluster, so kubectl cannot bypass the pipeline |
 | Immutability | Deploys reference `@sha256:...`, never a tag; ECR set to `IMMUTABLE` |
 | Human gate | Prod apply approves a **plan**, prod deploy approves a **digest** |
 | Rollback | `rollout undo` on failure, automatic, with `rollout status` as the trigger |
@@ -162,6 +163,82 @@ property the file used to advertise, so it is stated as a trade rather than a wi
 
 The second column is worth more. "Briefly pullable by an identity that already holds push
 rights" is a far smaller hole than "the scan result does not describe the running image".
+
+## Signature verification at admission
+
+`cosign verify` in `cd.yml` protects the pipeline's path to the cluster. It does not
+protect the cluster. Anyone with `kubectl` and write access to the `checkout` namespace
+could set any image on the Deployment and the signature check would never run, which makes
+the signing step a convention rather than a control.
+
+`k8s/admission/` closes that. A Kyverno `verifyImages` ClusterPolicy requires the same
+keyless signature the pipeline produces, checked by the API server on every Pod, whoever
+created it. Kyverno rather than sigstore's policy-controller for one reason: it scopes per
+image glob, so the rule can demand a signature on the ECR repository and stay silent about
+`curlimages/curl` and anything else in the namespace. policy-controller opts in a whole
+namespace and denies every image without a matching policy, which would mean a second
+policy for the smoke-test image.
+
+Run against the local k3s cluster, Kyverno 1.18.2, admission controller only:
+
+```
+$ kubectl apply -f <unsigned image matching the ECR glob, in checkout>
+admission webhook "mutate.kyverno.svc-fail" denied the request
+  verify-cosign-keyless-signature: failed to verify image docker.io/library/busybox@sha256:9db7b599...
+    .attestors[0].entries[0].keyless: no signatures found
+
+$ kubectl apply -f <image signed by a DIFFERENT keyless identity, in checkout>
+admission webhook "mutate.kyverno.svc-fail" denied the request
+  verify-cosign-keyless-signature: subject mismatch:
+    expected ^https://github\.com/BimsaraGunarathna/progress-partners-assessment/,
+    received keyless@projectsigstore.iam.gserviceaccount.com
+
+$ kubectl apply -f <same unsigned image, monitoring namespace>
+pod/probe-other-ns created
+
+$ kubectl -n checkout rollout restart deployment/checkout-api
+deployment "checkout-api" successfully rolled out
+```
+
+The second case is the one that matters most. It is a real Sigstore signature, valid,
+recorded in Rekor, and rejected because it was not produced by this repository's workflow.
+That is the attack the policy exists for, and it is the check a "was this image signed at
+all" policy would pass.
+
+The unsigned-image deny used a public image so that the failure is unambiguously "no
+signature" rather than "cannot reach the registry". Verifying the real ECR image is not
+possible here: there is no ECR and no workflow OIDC identity, so the allow path needs the
+real registry. Denials of the committed policy's own glob do reproduce, as a 30s webhook
+timeout that fails closed, because the fake registry never answers.
+
+### The version of this policy that looked correct and was not
+
+The first draft scoped the webhook with `spec.webhookConfiguration.matchConditions:
+request.namespace == 'checkout'`, which is the obvious way to keep a fail-closed webhook
+from covering namespaces it has no business in. On Kyverno 1.18.2 that field switches
+Kyverno to a fine-grained mutating webhook that never runs the imageVerify handler. No
+signature is checked, the `kyverno.io/verify-images` annotation is never written, and the
+pod is denied only by `required: true` in the validate phase.
+
+The unsigned-image test still failed, so the policy looked like it worked. What it actually
+did was deny every matching image, correctly signed ones included, and the first symptom
+would have been a production deploy that could not start a pod.
+
+```
+without matchConditions   5.5s   "no signatures found"        cosign ran
+with matchConditions      0.1s   "image is not verified"      cosign never ran
+```
+
+The webhook is narrowed through the Kyverno install's own `namespaceSelector` instead
+(`k8s/admission/kyverno-config-patch.yaml`), which leaves verification intact. Confirmed on
+the cluster: the generated webhook selects `kubernetes.io/metadata.name In [checkout]`, and
+the same unsigned image is admitted in `monitoring` and denied in `checkout`.
+
+Two things this needs on EKS that it does not need locally: an IRSA role on the Kyverno
+ServiceAccount with `ecr:GetAuthorizationToken` and `ecr:BatchGetImage`, since Kyverno
+fetches the signature from ECR itself, and egress to `rekor.sigstore.dev` and
+`fulcio.sigstore.dev` through NAT. Missing either one fails closed and stops deploys, which
+is why they are written down next to the policy rather than discovered.
 
 ## Deployment safeguards
 
@@ -202,7 +279,9 @@ them and the reason the rollback path deserves the same scrutiny as the happy pa
   has not produced a green check. Every job that does not need a cloud account was run
   locally, which is what the section at the top of this page is.
 - **`cosign sign` was not executed**, because keyless signing needs a real workflow OIDC
-  identity.
+  identity. The admission policy's deny paths were exercised against real Sigstore data,
+  but its allow path cannot be, for the same reason: there is no image signed by this
+  repository's workflow to admit.
 - **The plan-comment step** is written and unexercised.
 - **The deploy jobs cannot run on a GitHub-hosted runner**, because every environment's
   Kubernetes API endpoint is private. They are labelled for a self-hosted runner inside

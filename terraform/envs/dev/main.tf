@@ -62,6 +62,11 @@ module "cluster" {
   # Called out rather than hidden because the README claims the Terraform contains no
   # emulator-specific code, and this is the exception to that claim.
   addon_versions = {}
+
+  # The other emulator exception, for the same reason: floci provisions a cluster with
+  # an empty identity block, so there is no OIDC issuer to register with IAM. Staging
+  # and prod set true and get the pod identity roles in modules/cluster/irsa.tf.
+  enable_irsa = false
 }
 
 output "cluster_name" {

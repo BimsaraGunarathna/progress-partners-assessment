@@ -46,7 +46,7 @@ tests:
               severity: ticket
               namespace: checkout
             exp_annotations:
-              summary: "Fewer than 3 checkout-api replicas are up"
+              summary: "Only 0% of checkout-api replicas are up, below the 75% floor"
               runbook_url: "https://github.com/BimsaraGunarathna/progress-partners-assessment/blob/main/docs/runbooks/pods-not-ready.md"
       # And the total-absence case must page, not just ticket. Losing one replica is
       # a ticket. Losing the service is an outage, and the two need different urgency.
@@ -64,8 +64,8 @@ tests:
               runbook_url: "https://github.com/BimsaraGunarathna/progress-partners-assessment/blob/main/docs/runbooks/scrape-target-down.md"
 
   # ---------------------------------------------------------------------------
-  # Partial degradation: one replica lost. A ticket, not a page. The PDB floor is
-  # intact and users are unaffected, so nobody should be woken up.
+  # Partial degradation: one replica of three lost, so 67% up against a 75% floor.
+  # It tickets. Users are unaffected, and nobody should be woken up for it.
   # ---------------------------------------------------------------------------
   - interval: 1m
     name: one replica lost is a ticket and never a page
@@ -84,7 +84,7 @@ tests:
               severity: ticket
               namespace: checkout
             exp_annotations:
-              summary: "Fewer than 3 checkout-api replicas are up"
+              summary: "Only 66.67% of checkout-api replicas are up, below the 75% floor"
               runbook_url: "https://github.com/BimsaraGunarathna/progress-partners-assessment/blob/main/docs/runbooks/pods-not-ready.md"
       # The target still exists, so this is not the total-absence case.
       - eval_time: 21m
@@ -102,6 +102,75 @@ tests:
             exp_annotations:
               summary: "Prometheus cannot scrape checkout/checkout-api-c, and alerting is blind for it"
               runbook_url: "https://github.com/BimsaraGunarathna/progress-partners-assessment/blob/main/docs/runbooks/scrape-target-down.md"
+
+  # ---------------------------------------------------------------------------
+  # Degradation at the scale the HPA actually runs at. This is the case an absolute
+  # `< 3` threshold cannot see: with 20 replicas, losing 15 of them leaves 5 up, and
+  # 5 is not fewer than 3, so the alert stays silent through three quarters of the
+  # fleet disappearing. The proportional floor catches it, and the first assertion
+  # below proves the floor is not simply always tripping.
+  # ---------------------------------------------------------------------------
+  - interval: 1m
+    name: losing most of a 20-replica fleet is caught, losing a few is not
+    input_series:
+      # Five pods that never fail.
+      - series: 'up{job="kubernetes-pods", namespace="checkout", pod="checkout-api-01"}'
+        values: "1x60"
+      - series: 'up{job="kubernetes-pods", namespace="checkout", pod="checkout-api-02"}'
+        values: "1x60"
+      - series: 'up{job="kubernetes-pods", namespace="checkout", pod="checkout-api-03"}'
+        values: "1x60"
+      - series: 'up{job="kubernetes-pods", namespace="checkout", pod="checkout-api-04"}'
+        values: "1x60"
+      - series: 'up{job="kubernetes-pods", namespace="checkout", pod="checkout-api-05"}'
+        values: "1x60"
+      # Four fail early. 16 of 20 is 80% and stays above the floor, so nothing fires.
+      - series: 'up{job="kubernetes-pods", namespace="checkout", pod="checkout-api-06"}'
+        values: "1x5 0x55"
+      - series: 'up{job="kubernetes-pods", namespace="checkout", pod="checkout-api-07"}'
+        values: "1x5 0x55"
+      - series: 'up{job="kubernetes-pods", namespace="checkout", pod="checkout-api-08"}'
+        values: "1x5 0x55"
+      - series: 'up{job="kubernetes-pods", namespace="checkout", pod="checkout-api-09"}'
+        values: "1x5 0x55"
+      # Eleven more fail at t=31m, taking the fleet down to 5 of 20.
+      - series: 'up{job="kubernetes-pods", namespace="checkout", pod="checkout-api-10"}'
+        values: "1x30 0x30"
+      - series: 'up{job="kubernetes-pods", namespace="checkout", pod="checkout-api-11"}'
+        values: "1x30 0x30"
+      - series: 'up{job="kubernetes-pods", namespace="checkout", pod="checkout-api-12"}'
+        values: "1x30 0x30"
+      - series: 'up{job="kubernetes-pods", namespace="checkout", pod="checkout-api-13"}'
+        values: "1x30 0x30"
+      - series: 'up{job="kubernetes-pods", namespace="checkout", pod="checkout-api-14"}'
+        values: "1x30 0x30"
+      - series: 'up{job="kubernetes-pods", namespace="checkout", pod="checkout-api-15"}'
+        values: "1x30 0x30"
+      - series: 'up{job="kubernetes-pods", namespace="checkout", pod="checkout-api-16"}'
+        values: "1x30 0x30"
+      - series: 'up{job="kubernetes-pods", namespace="checkout", pod="checkout-api-17"}'
+        values: "1x30 0x30"
+      - series: 'up{job="kubernetes-pods", namespace="checkout", pod="checkout-api-18"}'
+        values: "1x30 0x30"
+      - series: 'up{job="kubernetes-pods", namespace="checkout", pod="checkout-api-19"}'
+        values: "1x30 0x30"
+      - series: 'up{job="kubernetes-pods", namespace="checkout", pod="checkout-api-20"}'
+        values: "1x30 0x30"
+    alert_rule_test:
+      # 16 of 20 up. Reduced headroom, still inside the PDB budget, no alert.
+      - eval_time: 25m
+        alertname: ReplicasDegraded
+        exp_alerts: []
+      # 5 of 20 up. The old `count(...) < 3` rule read this as healthy.
+      - eval_time: 50m
+        alertname: ReplicasDegraded
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              namespace: checkout
+            exp_annotations:
+              summary: "Only 25% of checkout-api replicas are up, below the 75% floor"
+              runbook_url: "https://github.com/BimsaraGunarathna/progress-partners-assessment/blob/main/docs/runbooks/pods-not-ready.md"
 
   # ---------------------------------------------------------------------------
   # Burn rate. The alert must carry `namespace`, because the Alertmanager inhibit
@@ -144,13 +213,65 @@ tests:
         exp_alerts: []
 
   # ---------------------------------------------------------------------------
+  # A service that has never returned a 5xx, so no 5xx series exists at all.
+  # That is the normal state of a healthy service, and it is the one case the
+  # error-ratio tests above cannot reach, because every one of them seeds a 5xx
+  # series alongside the 2xx one. With the numerator empty, an empty vector
+  # divided by anything is still empty, so the recording rules produce no series
+  # and "healthy" looks identical to "the rules do not work".
+  #
+  # These assertions read the recording rules directly instead of the alerts,
+  # because the alerts are quiet in both cases and prove nothing here.
+  # ---------------------------------------------------------------------------
+  - interval: 1m
+    name: no 5xx series at all still records a zero error ratio
+    input_series:
+      # 100 successful requests a minute for 7h, and nothing else. Long enough
+      # for the 6h window to fill.
+      - series: 'http_requests_total{status="2xx", namespace="checkout", route="/api/checkout"}'
+        values: "0+100x420"
+    promql_expr_test:
+      - eval_time: 7h
+        expr: job:http_error_ratio:rate5m
+        exp_samples:
+          - labels: 'job:http_error_ratio:rate5m{namespace="checkout"}'
+            value: 0
+      - eval_time: 7h
+        expr: job:http_error_ratio:rate30m
+        exp_samples:
+          - labels: 'job:http_error_ratio:rate30m{namespace="checkout"}'
+            value: 0
+      - eval_time: 7h
+        expr: job:http_error_ratio:rate1h
+        exp_samples:
+          - labels: 'job:http_error_ratio:rate1h{namespace="checkout"}'
+            value: 0
+      - eval_time: 7h
+        expr: job:http_error_ratio:rate6h
+        exp_samples:
+          - labels: 'job:http_error_ratio:rate6h{namespace="checkout"}'
+            value: 0
+    alert_rule_test:
+      # A zero ratio must still be a zero, not a page.
+      - eval_time: 7h
+        alertname: ErrorBudgetBurnFast
+        exp_alerts: []
+      - eval_time: 7h
+        alertname: ErrorBudgetBurnSlow
+        exp_alerts: []
+
+  # ---------------------------------------------------------------------------
   # ErrorBudgetBurnSlow. The slow burn is the one that gets skipped, because it
   # looks like the fast burn with different numbers. It is not: it requires BOTH
   # the 6h and the 30m windows over 0.6%, so a long-settled incident whose 6h
-  # average is still elevated does not keep paging after recovery.
+  # average is still elevated does not keep firing after recovery.
+  #
+  # The severity assertion below is the point of the test as much as the timing is.
+  # At 6x there are days of budget left, so this ticket must not carry severity=page,
+  # or Alertmanager routes a five-day problem to the pager.
   # ---------------------------------------------------------------------------
   - interval: 1m
-    name: a sustained 1% error rate pages at the 6x burn rate
+    name: a sustained 1% error rate tickets at the 6x burn rate
     input_series:
       # 1% of requests failing: ten times the 0.1% budget, comfortably over the
       # 6x threshold on both windows once they have filled.
@@ -171,7 +292,7 @@ tests:
         alertname: ErrorBudgetBurnSlow
         exp_alerts:
           - exp_labels:
-              severity: page
+              severity: ticket
               namespace: checkout
             exp_annotations:
               summary: "Error budget burning at 6x"

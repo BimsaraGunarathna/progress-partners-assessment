@@ -91,11 +91,11 @@ Three signals, three different treatments. This is what "actionable" means in pr
 | Alert | Severity | Routes to | Why |
 |---|---|---|---|
 | `ErrorBudgetBurnFast` (14.4x) | page | pager | Budget exhausted in ~2 days |
-| `ErrorBudgetBurnSlow` (6x) | page | pager | Slower, still needs a human |
+| `ErrorBudgetBurnSlow` (6x) | ticket | tickets | ~5 days of budget left, so it needs this shift and not this minute |
 | `LatencyObjectiveBreached` | page | pager | Returns 200s, so error alerting is blind to it |
 | `ScrapeTargetDown` | page | pager | A target exists but cannot be scraped, so alerting is blind for it |
 | `NoScrapeTargets` | page | pager | No targets exist at all, so the service may be gone |
-| `ReplicasDegraded` | ticket | tickets | Headroom reduced, PDB floor intact; nobody wakes up |
+| `ReplicasDegraded` | ticket | tickets | A quarter of the fleet gone is reduced headroom, so nobody wakes up |
 
 `ScrapeTargetDown` and `NoScrapeTargets` look redundant and are not. `up == 0` requires an
 `up` series to be zero, which needs a target that still exists. When pods are deleted or
@@ -110,7 +110,10 @@ comparison silently never fires. That is an alert broken in the one way you cann
 
 ## Forcing an alert to fire
 
-Error traffic was driven against `/api/checkout?fail=true` for four minutes.
+Error traffic was driven against `/api/checkout?fail=true` for four minutes. The hook is
+inert unless it is switched on, so the drill starts with
+`kubectl set env deploy/checkout-api CHAOS_HOOKS=on -n checkout` and ends with
+`CHAOS_HOOKS=off`.
 
 **1. The error ratio moves:**
 ```
@@ -177,7 +180,7 @@ Verified against the running instance rather than reasoned about:
 $ # a namespace with pods
 count(up{job="kubernetes-pods", namespace="checkout"} == 1)   →  3
 
-$ # a namespace with none — the total-outage case
+$ # a namespace with none, the total-outage case
 count(up{job="kubernetes-pods", namespace="gone"} == 1)       →  (empty)
 count(up{job="kubernetes-pods", namespace="gone"} == 1) < 3   →  (empty)
 ```
@@ -186,6 +189,59 @@ The fix is `or on() vector(0)` for the fallback, `absent()` for a separate page,
 static `namespace` label because `vector(0)` carries no labels. Without it the alert
 arrives unlabelled precisely in the outage case, and Alertmanager can neither group nor
 inhibit it.
+
+### The second bug in the same rule: a threshold frozen at 3
+
+Fixing the empty-vector case left `< 3` in place, and that is a replica count copied from
+the deployment as it stood when the rule was written. The HPA scales this deployment. Once
+it sits at 20, losing 15 pods leaves 5 up, and 5 is not fewer than 3, so the alert goes
+quiet in the worst partial failure it has. A count-based threshold is a rule that silently
+stops meaning what it says the moment autoscaling does its job.
+
+The threshold is now a proportion of the replicas that exist:
+
+```promql
+(
+  (count(up{job="kubernetes-pods", namespace="checkout"} == 1) or on() vector(0))
+    /
+  clamp_min(count(up{job="kubernetes-pods", namespace="checkout"}) or on() vector(0), 1)
+) < 0.75
+```
+
+That tracks the HPA without being told the replica count, and 0.75 is the PDB's
+`maxUnavailable: 25%` expressed as an alert rather than a second number to keep in sync.
+The denominator needs its own `or on() vector(0)`, because in a total outage both sides are
+empty and an empty numerator over an empty denominator is still empty, which is the same
+silence the original bug produced. `clamp_min(..., 1)` keeps the division defined.
+
+There is a promtool case for it in `slo.rules.test.yml`, written before the change and run
+against the old rule first to watch it fail:
+
+```
+$ make rules      # against count(...) < 3, annotations elided
+  FAILED:
+    name: losing most of a 20-replica fleet is caught, losing a few is not,
+    alertname: ReplicasDegraded, time: 50m,
+        exp:[
+            0:
+              Labels:{alertname="ReplicasDegraded", namespace="checkout", severity="ticket"}
+            ],
+        got:[]
+
+$ make rules      # against the ratio
+  SUCCESS
+```
+
+The case holds 20 replicas, drops 4 of them and asserts silence at 80% up, then drops 11
+more and asserts the ticket at 25% up. Both halves matter: an alert that only proves it
+fires has not been shown to distinguish anything.
+
+What this expression cannot do, since it is worth knowing before an incident. Both sides
+count pods Prometheus can see, so a pod the scheduler never placed is missing from the
+numerator and the denominator alike, and a deployment stuck at 5 of a desired 20 reads as
+5 of 5 and stays quiet. Comparing against the *desired* count needs
+`kube_deployment_spec_replicas` from kube-state-metrics, which this stack does not run.
+Deploying KSM is the fix if unschedulable replicas become a real failure mode here.
 
 ### Killing the service to prove it
 
@@ -244,8 +300,7 @@ global:
     cluster: pp-dev
     environment: dev
 
-$ kubectl kustomize k8s/observability-prod | grep -A4 'env:'
-        env:
+$ kubectl kustomize k8s/observability-prod | grep -A1 -e 'name: CLUSTER' -e 'name: ENVIRONMENT'
         - name: CLUSTER
           value: pp-prod
         - name: ENVIRONMENT
@@ -255,6 +310,78 @@ $ kubectl kustomize k8s/observability-prod | grep -A4 'env:'
 The failure this prevents is specific: an alert that reaches the right people carrying the
 wrong cluster name sends them to the wrong dashboard, and they trust it because it came
 from the alerting system.
+
+## Grafana, reading the same rules the pager reads
+
+One dashboard, `checkout-api golden signals`, provisioned from files rather than clicked
+into existence. The datasource, the provider and the dashboard JSON are all in
+`k8s/observability/`, generated into ConfigMaps by the same `configMapGenerator` the
+scrape config and the rules use, so a panel change rolls the pod through a content hash.
+
+The panels query the recording rules from `rules/slo.rules.yml` rather than re-deriving
+the error ratio inline. That is the whole reason the rules exist as rules. A dashboard
+that recomputes what an alert computes is a dashboard that can disagree with the pager,
+and during an incident people believe the graph.
+
+Verified through Grafana's API, not by looking at it. A screenshot proves a page rendered.
+It does not prove a panel returned data. `$GF_AUTH` below is the base manifest's
+`admin:admin`, kept out of the literal command because gitleaks' `curl-auth-user` rule
+fails CI on an inline `-u user:pass`, and a scanner that is right for the wrong reason is
+still right:
+
+```
+$ curl -s -u "$GF_AUTH" localhost:3000/api/datasources/uid/prometheus/health
+{"status":"OK","message":"Successfully queried the Prometheus API."}
+
+$ curl -s "localhost:3000/api/search?type=dash-db"      # anonymous, no credentials
+checkout-api-slo  checkout-api golden signals
+
+$ curl -s -u "$GF_AUTH" localhost:3000/api/dashboards/uid/checkout-api-slo \
+    | jq -r '.dashboard.panels[] | "\(.type)\t\(.title)"'
+stat        Replicas up
+stat        Error ratio (5m)
+stat        p99 latency
+stat        Request rate
+timeseries  Errors: error ratio at the four burn-rate windows
+timeseries  Traffic: request rate by route and status class
+timeseries  Latency: p50, p95 and p99 by route
+timeseries  Saturation: CPU and memory per pod
+```
+
+Then every panel's expression through `/api/ds/query`, which goes through Grafana's proxy
+and the provisioned datasource, so it exercises the path a browser would:
+
+```
+$ curl -s -u "$GF_AUTH" -X POST localhost:3000/api/ds/query -d @panels.json
+replicas  200  3
+err5m     200  0
+err6h     200  0
+p99       200  0.00495
+rps       200  0.6700530505050506
+cpu       200  0.00010095303612865853
+```
+
+Two details worth naming. The replicas panel carries the same `or on() vector(0)` fallback
+as the `ReplicasDegraded` alert, so when every pod is gone it reads `0` instead of
+`No data`, and `No data` is the state people mistake for a broken dashboard. The four
+error-ratio series plot against a dashed `vector(0.001)` line, which is the actual 0.1%
+budget rather than a fixed axis someone has to remember the meaning of.
+
+Anonymous viewer access is on, which is why the search call above needs no credentials,
+and it is only defensible because of the NetworkPolicy: ingress to port 3000 comes from
+inside `monitoring` and nowhere else, so reaching this at all means a `kubectl
+port-forward` through the authenticated API server. Grafana's egress is one rule, to
+Prometheus on 9090. `k8s/observability-prod` turns anonymous access off, because a
+dashboard that serves every metric in the cluster to whoever finds port 3000 is not a
+default to inherit. The admin password is a literal in the base manifest and says so in a
+comment. In prod it is a `secretKeyRef`, the same as the Alertmanager webhook URLs.
+
+The default-deny egress has one visible cost. Grafana 12 tries to fetch bundled plugins
+and its signing keys from grafana.com at startup, which cannot succeed here, so
+`GF_PLUGINS_PREINSTALL_DISABLED` and `GF_PLUGINS_PUBLIC_KEY_RETRIEVAL_DISABLED` are set to
+stop ten `level=error` lines per rollout. Three remain, and the one that is a real fetch is
+the dynamic Angular pattern list, which has no off switch in 12.1. Noted rather than
+hidden, because a log people learn to ignore is worse than a noisy one.
 
 ## Logs: Fluent Bit to CloudWatch Logs
 
@@ -332,10 +459,11 @@ $ kubectl kustomize k8s/logging-prod | grep -c AWS_ACCESS_KEY_ID
 
 ## What is deliberately not here
 
-- **Grafana.** Dashboards are for exploring an incident. Alerts are what start one. With a
-  fixed time budget, a demonstrably firing alert chain is worth more than a dashboard
-  screenshot. In production this is `kube-prometheus-stack`, which brings Grafana and
-  kube-state-metrics with it.
+- **kube-state-metrics.** Grafana is here now, but object-level state is not, so `up` still
+  stands in for pod readiness and cannot tell "not ready" apart from "not scraped". The
+  replicas panel counts scrape targets rather than reading `kube_deployment_status_replicas`,
+  which is the honest version of that limit. In production this whole tier is
+  `kube-prometheus-stack`, which brings kube-state-metrics with it.
 - **Traces.** OpenTelemetry with tail-based sampling is designed in ADR-0006 and not built.
   It needs a stateful collector tier to buffer spans until a trace completes, which is more
   than this scope justified.

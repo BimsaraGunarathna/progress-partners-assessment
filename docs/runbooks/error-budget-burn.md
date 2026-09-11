@@ -1,6 +1,6 @@
 # Runbook: ErrorBudgetBurnFast / ErrorBudgetBurnSlow
 
-**Severity:** page (both) · **SLO:** 99.9% availability, 0.1% error budget
+**Severity:** `Fast` pages, `Slow` tickets · **SLO:** 99.9% availability, 0.1% error budget
 
 ## What fired, and how urgent it is
 
@@ -66,4 +66,4 @@ it teaches the team to ignore the channel that the real page will arrive in.
 ## Aftermath
 
 Record the budget spent. Two fast-burn incidents in a month exhaust a 99.9% budget, and
-the correct response to that is a reliability freeze — not a stricter alert threshold.
+the correct response to that is a reliability freeze, not a stricter alert threshold.

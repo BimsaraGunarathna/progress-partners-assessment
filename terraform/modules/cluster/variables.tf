@@ -17,9 +17,14 @@ variable "endpoint_public_access" {
   description = <<-EOT
     Expose the Kubernetes API to the internet.
 
-    true for dev, where engineers need kubectl from laptops and the blast radius is a
-    throwaway cluster. false for prod, where access goes through a bastion-free path
-    (SSM port forwarding or a VPN) and the API server is not internet-reachable at all.
+    false in every environment this repository defines, dev included. Access is
+    `aws ssm start-session` port forwarding to the private endpoint, so the path
+    production depends on is the path engineers use daily rather than one first
+    exercised during an incident. envs/dev/main.tf argues that case at the call site.
+
+    The flag exists so a team with a genuine need can make that choice explicitly and
+    have it show up in a diff. Setting it true also requires public_access_cidrs, which
+    rejects 0.0.0.0/0.
   EOT
   type        = bool
   default     = false
@@ -33,6 +38,15 @@ variable "public_access_cidrs" {
   validation {
     condition     = !contains(var.public_access_cidrs, "0.0.0.0/0")
     error_message = "0.0.0.0/0 is not permitted on the Kubernetes API endpoint. Narrow it to an office or VPN range, or set endpoint_public_access = false."
+  }
+
+  # Without this the guard above is bypassable by omission. An empty list is not a closed
+  # endpoint: EKS treats an absent public_access_cidrs as 0.0.0.0/0, so a public endpoint
+  # with no CIDRs is the exact configuration the check above exists to reject, reached by
+  # not writing the offending value down.
+  validation {
+    condition     = !var.endpoint_public_access || length(var.public_access_cidrs) > 0
+    error_message = "endpoint_public_access = true requires a non-empty public_access_cidrs. EKS defaults an empty list to 0.0.0.0/0."
   }
 }
 
@@ -101,6 +115,28 @@ variable "access_entries" {
   EOT
   type        = map(list(string))
   default     = {}
+}
+
+variable "enable_irsa" {
+  description = <<-EOT
+    Register the cluster's OIDC issuer with IAM and create the per-service roles in
+    irsa.tf. False by default for the same reason addon_versions is empty: the local
+    emulator provisions a cluster with an empty identity block, so there is no issuer
+    to register. Every real environment sets it true.
+  EOT
+  type        = bool
+  default     = false
+}
+
+variable "log_shipping_group" {
+  description = "CloudWatch log group Fluent Bit ships to, e.g. /pp/prod/containers. Scopes the IRSA shipping role in irsa.tf; required when enable_irsa is true."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = !var.enable_irsa || var.log_shipping_group != ""
+    error_message = "enable_irsa needs log_shipping_group, or the shipping role has nothing to scope its permissions to."
+  }
 }
 
 variable "tags" {

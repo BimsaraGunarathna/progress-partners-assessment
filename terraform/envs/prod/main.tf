@@ -61,6 +61,17 @@ module "cluster" {
     "coredns"    = "v1.11.4-eksbuild.2"
     "kube-proxy" = "v1.31.3-eksbuild.2"
   }
+
+  # Pod identity (ADR-0004): register the OIDC issuer with IAM and create the Fluent Bit
+  # shipping role. k8s/logging-prod deletes the emulator's placeholder credentials; the
+  # service account annotation there and this role are what replace them.
+  enable_irsa        = true
+  log_shipping_group = "/pp/prod/containers"
+}
+
+output "fluent_bit_role_arn" {
+  # The value the eks.amazonaws.com/role-arn annotation in k8s/logging-prod needs.
+  value = module.cluster.fluent_bit_role_arn
 }
 
 output "cluster_name" {

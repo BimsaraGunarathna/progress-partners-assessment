@@ -130,8 +130,8 @@ four things agreeing with each other, and it fails if any one is wrong:
 3. The app keeps serving for `DRAIN_DELAY` **after** going unready, because endpoint
    removal is eventually consistent across kube-proxy on every node. Exiting immediately
    here is the usual cause of 502s during a deploy.
-4. `terminationGracePeriodSeconds: 40` exceeds drain + shutdown, so the kubelet does not
-   SIGKILL mid-drain.
+4. `terminationGracePeriodSeconds: 45` exceeds drain + shutdown (15s + 25s), so the
+   kubelet does not SIGKILL mid-drain.
 
 An earlier attempt at this measurement used `kubectl port-forward` and reported 245
 failures. That number was an artefact: `port-forward` pins to a single pod and dies with

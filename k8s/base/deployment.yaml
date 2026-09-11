@@ -34,14 +34,16 @@ spec:
       automountServiceAccountToken: false # nothing here talks to the Kubernetes API
 
       # Must exceed the app's DRAIN_DELAY + SHUTDOWN_TIMEOUT, or the kubelet SIGKILLs
-      # mid-drain and the graceful shutdown never completes. 5s + 25s, plus headroom.
-      terminationGracePeriodSeconds: 40
+      # mid-drain and the graceful shutdown never completes. 15s + 25s, plus 5s headroom.
+      terminationGracePeriodSeconds: 45
 
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
         runAsGroup: 65532
-        fsGroup: 65532
+        # No fsGroup. It only changes ownership on volumes that support it, and the one
+        # volume here is an emptyDir, which the kubelet already creates world-writable.
+        # Add it back if a PVC or a projected secret ever appears.
         seccompProfile:
           type: RuntimeDefault
 
@@ -71,12 +73,28 @@ spec:
             # No VERSION here on purpose. The Dockerfile bakes it at build time from the
             # commit SHA, and an env var in the manifest overrides that, so setting it
             # here pinned every pod to reporting "1.0.0" forever, no matter which digest
-            # was actually deployed. The `set image` in cd.yml changes the image and
-            # nothing else, so the version a pod reports has to come from the image.
+            # was actually deployed. cd.yml runs `kustomize edit set image` and then
+            # applies the base, so the digest is the only field a deploy rewrites and the
+            # version a pod reports has to come from the image.
+
+            # Sized off the readinessProbe below, not picked round. Worst case the pod
+            # flips to 503 just after a successful probe, so detection costs one full
+            # period before the first failure plus one more to reach failureThreshold:
+            # 5s x 2 = 10s. Endpoint removal then has to propagate to kube-proxy on every
+            # node, so 5s of margin on top. At the old 5s the pod could exit while traffic
+            # was still arriving, which made the whole readiness-flip-then-drain sequence
+            # decorative.
             - name: DRAIN_DELAY
-              value: "5s"
+              value: "15s"
             - name: SHUTDOWN_TIMEOUT
               value: "25s"
+            # Fault injection on /api/checkout takes no credential, so it stays off in
+            # base, and base is what production applies. A drill enables it on the pods
+            # being drilled with `kubectl set env deploy/checkout-api CHAOS_HOOKS=on` and
+            # sets it back to off when finished. The app logs a warning at startup while
+            # it is on.
+            - name: CHAOS_HOOKS
+              value: "off"
 
           securityContext:
             allowPrivilegeEscalation: false

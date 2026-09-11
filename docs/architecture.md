@@ -154,7 +154,40 @@ Three properties of that diagram are deliberate:
    CDC outbox rather than being drawn as already gone. See
    [ADR-0001](adr/0001-strangler-fig-migration.md).
 
-## 6. What I would measure before trusting any of this
+## 6. Rejected: multi-region
+
+Single-region, three AZs. Multi-region is the obvious next ask and I am not doing it, so
+the reasoning belongs here rather than in a review.
+
+What it would buy: survival of a region failure, which is the one failure mode three AZs
+cannot absorb, and lower first-byte latency for a user base spread across 160+ countries
+(A8). Both are real. Neither is free.
+
+Why single-region anyway, in the order the objections actually bite:
+
+1. **Cost.** The §2 fleet doubles, and at A3 that is 2.5x again across internal services.
+   Add cross-region replication egress on every write and a second copy of the data tier
+   that mostly idles. A low-ARPU consumer business (A8) cannot carry a standby it uses
+   once.
+2. **Data residency.** GDPR scope (A7) makes the region choice a compliance decision, not
+   an availability one. A second region has to be one PII may legally sit in, which rules
+   out most of the cheap ones and turns a DR conversation into a legal one.
+3. **Complexity, specifically writes.** §4 puts 2,000 writes/s on one primary. Active-active
+   makes that a multi-writer problem, and [ADR-0005](adr/0005-data-ownership.md)'s outbox
+   and saga ordering assumes one authoritative log per service. Cross-region, that
+   assumption breaks and every saga needs conflict resolution nobody has designed.
+
+So the recovery path is backups, not a standby: PITR plus cross-region backup copies, and
+the whole estate is in Terraform, so a region rebuild is bounded by restore time. Stated
+honestly, that is an RTO in hours and an RPO in minutes, and it is a choice to accept both.
+
+**What would revisit it:** a contractual RTO shorter than a restore, the first region-wide
+outage we actually sit through, or a residency requirement that forces a second region for
+its own reasons. The last one is the likeliest, and it changes the arithmetic, because once
+the region exists and holds data legally, active-passive is a marginal cost rather than a
+doubling.
+
+## 7. What I would measure before trusting any of this
 
 A4 is the load-bearing assumption and it is the one I have the least confidence in. Before
 committing to node counts I would:
